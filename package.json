@@ -1,0 +1,29 @@
+{
+  "name": "web-fullpage-screenshot",
+  "version": "1.0.0",
+  "description": "Full page screenshot browser extension",
+  "author": "mark216tw <mark216tw@gmail.com>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mark216tw/web-fullpage-screenshot.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mark216tw/web-fullpage-screenshot/issues"
+  },
+  "homepage": "https://github.com/mark216tw/web-fullpage-screenshot#readme",
+  "scripts": {
+    "icons": "node scripts/make-icons.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite build --watch"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  },
+  "private": true
+}
