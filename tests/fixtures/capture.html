@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en" style="scroll-behavior:smooth">
+<meta charset="utf-8">
+<title>Full page capture fixture</title>
+<style>
+  body { margin: 0; font: 24px system-ui; }
+  header { position: fixed; top: 0; z-index: 1; background: #ffc801; }
+  aside { position: sticky; top: 40px; background: white; }
+  [data-ad-slot] { height: 100px; background: pink; }
+  section { height: 520px; background: #add9ee; }
+  section:nth-child(even) { background: #c1ebac; }
+</style>
+<body>
+<header>Fixed header</header>
+<div data-ad-slot>Ad fixture</div>
+<aside>Sticky label</aside>
+<main></main>
+<script>
+  const content = document.querySelector('main');
+  for (let i = 1; i <= 12; i++) {
+    const band = document.createElement('section');
+    band.textContent = `Band ${i}`;
+    content.append(band);
+  }
+  const options = new URLSearchParams(location.search);
+  const capturing = () => document.querySelector('[data-fps-overlay]')?.style.visibility === 'hidden';
+  if (options.has('shrink')) {
+    const timer = setInterval(() => {
+      if (!capturing()) return;
+      clearInterval(timer);
+      content.lastElementChild.remove();
+    }, 10);
+  }
+  if (options.has('stall')) {
+    let stall = false;
+    setInterval(() => {
+      if (capturing()) stall = true;
+      if (!document.querySelector('[data-fps-overlay]')) stall = false;
+    }, 10);
+    addEventListener('scroll', () => {
+      if (stall && document.querySelector('[data-fps-overlay]') && scrollY > 0) scrollTo({ top: 0, behavior: 'instant' });
+    });
+  }
+</script>
+</body>
+</html>

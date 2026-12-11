@@ -54,7 +54,7 @@ npm run build
 
 1. 開啟任意一般網頁。
 2. 點擊工具列上的擴充功能圖示、按 `Alt+Shift+S`，或在頁面按右鍵選擇「整頁截圖」。若只需要目前畫面，可在頁面右鍵選單選擇「可視區截圖」。
-3. 整頁擷取時，頁面右下角會顯示準備、擷取及產生圖片的進度；完成後自動開啟預覽分頁。
+3. 整頁擷取時，頁面右下角會顯示準備及產生圖片的提示；逐段擷取時，段數會顯示在 Chrome 工具列的擴充功能圖示上（例如 `3/12`）。完成後自動開啟預覽分頁。
 4. 在預覽頁中：
    - **複製**：將截圖複製到剪貼簿。
    - **儲存**：選擇 PNG / JPEG / WebP / PDF，並可調整品質。
@@ -78,7 +78,8 @@ npm run build
 ## 技術架構
 
 - **Manifest V3** Service Worker 負責協調擷取流程。
-- `chrome.tabs.captureVisibleTab` 分段截圖，使用 `OffscreenCanvas` 拼接。
+- 每個擷取工作透過獨立連線操作目標文件；連線中斷、逾時或頁面切到背景時，由注入腳本還原頁面。
+- `chrome.tabs.captureVisibleTab` 分段截圖，使用 `OffscreenCanvas` 拼接；若尺寸、捲動位置或像素覆蓋檢查未通過，會提示重試，不儲存有缺口的結果。
 - 擷取結果以 `IndexedDB` 暫存（僅保留最近 5 筆），供預覽頁讀取。
 - PDF 由內建的最小化產生器直接組裝，無第三方相依套件。
 - 以 **Vite + TypeScript** 建置。
@@ -106,6 +107,13 @@ npm run build      # 型別檢查 + 正式建置
 npm run typecheck  # 僅型別檢查
 npm run icons      # 重新產生圖示
 ```
+
+拼接回歸測試（Node.js 22.18+）：`node --test tests/coverage.test.mjs`。瀏覽器測試可啟動 `npx vite`，在載入 `dist/` 的瀏覽器開啟 `/tests/fixtures/capture.html`：
+
+- 正常擷取：確認色帶接續且沒有透明空白，固定頂欄只出現一次；可另用非整數縮放重試。
+- 進度提示：確認頁面右下角的提示在逐段擷取期間持續隱藏、沒有閃爍，工具列圖示上的段數仍會更新，且成品中沒有提示。
+- 還原：先捲到中段，再開始擷取；準備或擷取期間取消、切換分頁，或在 `chrome://serviceworker-internals` 停止擴充功能的 Worker。確認原捲動位置、廣告與平滑捲動設定恢復，且進度提示消失。測試停止 Worker 時請勿開著 Worker 的 DevTools。
+- 在網址加上 `?shrink=1` 或 `?stall=1`，分別模擬擷取時頁面縮短與捲動停滯；應顯示重試提示，不新增截圖紀錄。
 
 ## 已知限制
 

@@ -12,6 +12,7 @@ export default defineConfig({
       input: {
         preview: resolve(import.meta.dirname, 'preview.html'),
         'service-worker': resolve(import.meta.dirname, 'src/background/service-worker.ts'),
+        'capture-page': resolve(import.meta.dirname, 'src/background/page-scripts.ts'),
       },
       output: {
         entryFileNames: 'assets/[name].js',

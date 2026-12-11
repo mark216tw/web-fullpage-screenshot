@@ -1,7 +1,8 @@
 import { saveShot } from '../lib/db';
 import type { CaptureMode } from '../lib/db';
-import { pageCloseProgress, pagePrepare, pageProgress, pageRestore, pageScrollTo } from './page-scripts';
-import type { PrepareResult, ScrollResult } from './page-scripts';
+import type { PageCommands, PageReply, PageSample, Progress } from './capture-protocol';
+import { covers, frameRows, sameGeometry, scrollPositions } from './coverage';
+import type { Rows } from './coverage';
 
 const MAX_CSS_HEIGHT = 30000; // 頁面高度上限，避免無限捲動頁面失控
 const MAX_CANVAS_DIM = 16384; // Chrome canvas 單邊上限
@@ -19,10 +20,12 @@ class CaptureError extends Error {
 }
 
 interface CaptureJob {
+  id: string;
   tabId: number;
   windowId: number;
   phase: 'capturing' | 'preparing' | 'encoding' | 'saving';
   stopped?: 'cancelled' | 'errTabChanged' | 'errTabClosed' | 'errPageChanged';
+  page?: CapturePage;
 }
 
 let current: CaptureJob | null = null;
@@ -31,7 +34,7 @@ const cancelledBadges = new Map<number, ReturnType<typeof setTimeout>>();
 function stop(job: CaptureJob, reason: NonNullable<CaptureJob['stopped']>) {
   if (job.stopped || job.phase === 'saving') return;
   job.stopped = reason;
-  if (job.phase === 'preparing') void injectRestore(job.tabId);
+  job.page?.close();
 }
 
 function checkStopped(job: CaptureJob) {
@@ -88,7 +91,7 @@ async function startCapture(tab: chrome.tabs.Tab, mode: CaptureMode = 'full'): P
     if (current.tabId === tab.id && current.windowId === tab.windowId) stop(current, 'cancelled');
     return;
   }
-  const job: CaptureJob = { tabId: tab.id, windowId: tab.windowId, phase: 'capturing' };
+  const job: CaptureJob = { id: crypto.randomUUID(), tabId: tab.id, windowId: tab.windowId, phase: 'capturing' };
   current = job;
   clearTimeout(cancelledBadges.get(job.tabId));
   cancelledBadges.delete(job.tabId);
@@ -137,8 +140,54 @@ async function openPreview(job: CaptureJob, query: string) {
   await chrome.tabs.create({ url });
 }
 
-function injectRestore(tabId: number) {
-  return chrome.scripting.executeScript({ target: { tabId }, func: pageRestore }).catch(() => {});
+class CapturePage {
+  private closed = false;
+  private pending?: (reply?: PageReply) => void;
+
+  constructor(private port: chrome.runtime.Port) {
+    port.onMessage.addListener((reply: PageReply) => this.pending?.(reply));
+    port.onDisconnect.addListener(() => {
+      // 讀取 lastError 避免未處理的 Chrome API 錯誤。
+      void chrome.runtime.lastError;
+      this.closed = true;
+      this.pending?.();
+    });
+  }
+
+  request<K extends keyof PageCommands>(command: K, input: PageCommands[K]['input']): Promise<PageCommands[K]['output']> {
+    return new Promise((resolve, reject) => {
+      if (this.closed || this.pending) return reject(new CaptureError('errCapture'));
+      this.pending = (reply) => {
+        this.pending = undefined;
+        if (!reply?.ok) reject(new CaptureError('errCapture'));
+        else resolve(reply.output as PageCommands[K]['output']);
+      };
+      try {
+        this.port.postMessage({ command, input });
+      } catch {
+        this.close();
+      }
+    });
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.pending?.();
+    this.port.disconnect();
+  }
+}
+
+async function connectPage(job: CaptureJob): Promise<CapturePage> {
+  await ensureSameTab(job);
+  const [injected] = await chrome.scripting.executeScript({
+    target: { tabId: job.tabId }, files: ['assets/capture-page.js'],
+  }).catch(() => { throw new CaptureError('errRestricted'); });
+  await ensureSameTab(job);
+  if (!injected?.documentId) throw new CaptureError('errCapture');
+  return new CapturePage(chrome.tabs.connect(job.tabId, {
+    documentId: injected.documentId, name: `fps-capture:${job.id}`,
+  }));
 }
 
 async function ensureSameTab(job: CaptureJob): Promise<void> {
@@ -154,15 +203,18 @@ async function ensureSameTab(job: CaptureJob): Promise<void> {
 }
 
 let lastCaptureAt = 0;
-async function captureFrame(job: CaptureJob): Promise<Blob> {
+async function captureFrame(job: CaptureJob, validate?: () => Promise<void>): Promise<Blob> {
   for (let attempt = 0; attempt < 5; attempt++) {
     const wait = lastCaptureAt + MIN_CAPTURE_INTERVAL - Date.now();
     if (wait > 0) await sleep(wait);
     await ensureSameTab(job);
+    await validate?.();
+    checkStopped(job);
     try {
       lastCaptureAt = Date.now();
       const dataUrl = await chrome.tabs.captureVisibleTab(job.windowId, { format: 'png' });
       await ensureSameTab(job);
+      await validate?.();
       return await (await fetch(dataUrl)).blob();
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
@@ -201,75 +253,59 @@ async function capture(job: CaptureJob): Promise<string> {
   const { tabId } = job;
   const setBadge = (text: string) => chrome.action.setBadgeText({ tabId, text }).catch(() => {});
   const hint = chrome.i18n.getMessage('progressHint');
-  const showProgress = (text: string, ratio: number, nextStep = hint) =>
-    chrome.scripting
-      .executeScript({ target: { tabId }, func: pageProgress, args: [text, ratio, nextStep] })
-      .catch(() => {});
-
-  const closeProgress = async () => {
-    await chrome.scripting
-      .executeScript({ target: { tabId }, func: pageCloseProgress })
-      .catch(() => {});
-  };
+  const progress = (text: string, ratio: number, nextStep = hint): Progress => ({ text, ratio, hint: nextStep });
+  job.phase = 'preparing';
   try {
-    let info: PrepareResult;
-    await ensureSameTab(job);
-    await showProgress(chrome.i18n.getMessage('progressPreparing'), 0);
+    const page = job.page = await connectPage(job);
     checkStopped(job);
-    try {
-      job.phase = 'preparing';
-      const [res] = await chrome.scripting.executeScript({
-        target: { tabId }, func: pagePrepare, args: [MAX_CSS_HEIGHT],
-      });
-      checkStopped(job);
-      if (!res?.result) throw new CaptureError('errCapture');
-      info = res.result;
-    } catch (e) {
-      checkStopped(job);
-      if (e instanceof CaptureError) throw e;
-      throw new CaptureError('errRestricted');
-    }
+    const info = await page.request('prepare', {
+      maxHeight: MAX_CSS_HEIGHT, progress: progress(chrome.i18n.getMessage('progressPreparing'), 0),
+    });
+    checkStopped(job);
     job.phase = 'capturing';
-    const { viewportW, viewportH, clientW, totalH, truncated } = info;
-
-    // 要擷取的捲動位置
-    const maxY = Math.max(0, totalH - viewportH);
-    const positions: number[] = [];
-    for (let y = 0; y < totalH; y += viewportH) positions.push(Math.min(y, maxY));
-    const unique = [...new Set(positions)];
+    const { viewportW, viewportH, clientW, clientH, pageH } = info;
+    const totalH = Math.min(pageH, MAX_CSS_HEIGHT);
+    if (viewportW <= 0 || viewportH <= 0 || clientW <= 0 || clientH <= 0 || totalH <= 0) throw new CaptureError('errCaptureUnstable');
+    const positions = scrollPositions(totalH, clientH);
+    const spans: Rows[] = [];
+    const validateSample = (sample: PageSample, expected?: PageSample) => {
+      if (!sameGeometry(info, sample) || sample.x !== 0 || !Number.isFinite(sample.y) || sample.y < 0 ||
+          (expected && expected.y !== sample.y)) throw new CaptureError('errCaptureUnstable');
+    };
 
     let canvas: OffscreenCanvas | null = null;
     let ctx: OffscreenCanvasRenderingContext2D | null = null;
     let outScale = 1; // 輸出像素 / CSS px
     let scaled = false;
+    let frameWidth = 0;
+    let frameHeight = 0;
 
-    for (let i = 0; i < unique.length; i++) {
+    for (let i = 0; i < positions.length; i++) {
       await ensureSameTab(job);
-      void setBadge(`${i + 1}/${unique.length}`);
+      void setBadge(`${i + 1}/${positions.length}`);
 
-      const progressText = chrome.i18n.getMessage('progressCapturing', [
-        String(i + 1),
-        String(unique.length),
-      ]);
-      // pageScrollTo 會先更新進度文字，捲動完成後於截圖前隱藏進度提示，避免被拍進去
-      const [res] = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: pageScrollTo,
-        args: [unique[i], i, unique.length, progressText, i / unique.length],
+      const scroll = await page.request('scroll', {
+        y: positions[i], index: i, count: positions.length,
       });
       checkStopped(job);
-      const scroll = res?.result as ScrollResult | undefined;
-      if (!scroll) throw new CaptureError('errCapture');
+      validateSample(scroll);
 
-      const bitmap = await createImageBitmap(await captureFrame(job));
+      const bitmap = await createImageBitmap(await captureFrame(job, async () => {
+        validateSample(await page.request('sample', undefined), scroll);
+      }));
       try {
         checkStopped(job);
         const deviceScale = bitmap.width / viewportW; // 每個 CSS px 對應的實體像素
+        // 有水平捲軸時才依 CSS 尺寸裁切；否則保留截圖的實際像素高度。
+        const srcW = Math.min(bitmap.width, Math.round(clientW * deviceScale));
+        const srcH = Math.min(bitmap.height, Math.round(clientH * bitmap.height / viewportH));
         if (!canvas || !ctx) {
+          frameWidth = bitmap.width;
+          frameHeight = bitmap.height;
           // 依第一張實際取得的解析度決定輸出尺寸
           let s = deviceScale;
           const w0 = clientW * s;
-          const h0 = totalH * s;
+          const h0 = totalH === clientH ? srcH : totalH * s;
           const limit = Math.min(
             1,
             MAX_CANVAS_DIM / w0,
@@ -281,30 +317,31 @@ async function capture(job: CaptureJob): Promise<string> {
             scaled = true;
           }
           outScale = s;
-          canvas = new OffscreenCanvas(Math.max(1, Math.round(clientW * s)), Math.max(1, Math.round(totalH * s)));
+          canvas = new OffscreenCanvas(Math.max(1, Math.round(w0 * limit)), Math.max(1, Math.round(h0 * limit)));
           const c = canvas.getContext('2d');
           if (!c) throw new CaptureError('errCapture');
           ctx = c;
           ctx.imageSmoothingQuality = 'high';
+        } else if (bitmap.width !== frameWidth || bitmap.height !== frameHeight) {
+          throw new CaptureError('errCaptureUnstable');
         }
 
-        // 只取不含捲軸的寬度，並貼到實際捲動位置（最後一段會自然蓋掉重疊區）
-        const srcW = Math.min(bitmap.width, Math.round(clientW * deviceScale));
-        const k = outScale / deviceScale;
-        const dy = Math.round(scroll.y * outScale);
-        ctx.drawImage(bitmap, 0, 0, srcW, bitmap.height, 0, dy, Math.round(srcW * k), Math.ceil(bitmap.height * k));
+        // 裁除捲軸，並以實際捲動位置計算目標像素列。
+        const [start, end] = frameRows(scroll.y, srcH, deviceScale, outScale);
+        if (srcW <= 0 || srcH <= 0 || end <= start) throw new CaptureError('errCaptureUnstable');
+        ctx.drawImage(bitmap, 0, 0, srcW, srcH, 0, start, canvas.width, end - start);
+        spans.push([start, end]);
       } finally {
         bitmap.close();
       }
-      await showProgress(progressText, (i + 1) / unique.length);
     }
 
     if (!canvas) throw new CaptureError('errCapture');
+    if (!covers(spans, canvas.height)) throw new CaptureError('errCaptureUnstable');
     // 先還原頁面狀態，保留進度提示顯示「正在產生圖片…」，避免長圖編碼期間畫面無反應
     checkStopped(job);
     job.phase = 'encoding';
-    await injectRestore(tabId);
-    await showProgress(chrome.i18n.getMessage('progressEncoding'), 1, chrome.i18n.getMessage('progressEncodingHint'));
+    await page.request('restore', progress(chrome.i18n.getMessage('progressEncoding'), 1, chrome.i18n.getMessage('progressEncodingHint')));
     checkStopped(job);
 
     void setBadge('…');
@@ -321,12 +358,12 @@ async function capture(job: CaptureJob): Promise<string> {
       url: info.url,
       createdAt: Date.now(),
       scaled,
-      truncated,
+      truncated: pageH > MAX_CSS_HEIGHT,
       mode: 'full',
     });
     return id;
   } finally {
-    await closeProgress();
-    await injectRestore(tabId);
+    job.page?.close();
+    job.page = undefined;
   }
 }

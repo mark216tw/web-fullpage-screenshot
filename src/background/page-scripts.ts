@@ -1,21 +1,27 @@
-// 這些函式會被序列化後注入目標頁面執行（chrome.scripting.executeScript），
-// 因此必須是完全自包含的：不能引用此檔案中的任何外部「值」或函式。
+// 在目標文件的隔離環境執行，捲動、暫存樣式和還原皆由此處管理。
 // （型別宣告會在編譯時移除，可以自由使用。）
 
-export interface PrepareResult {
-  viewportW: number; // window.innerWidth（CSS px）
-  viewportH: number; // window.innerHeight（CSS px）
-  clientW: number; // documentElement.clientWidth，不含垂直捲軸
-  totalH: number; // 實際要擷取的高度（CSS px，已套用上限）
-  truncated: boolean;
-  title: string;
-  url: string;
-  adsRemoved: number;
-}
+import type { PageRequest, PageReply, PageSample, PrepareResult, Progress } from './capture-protocol';
 
-export interface ScrollResult {
-  y: number; // 實際捲動位置（CSS px）
-}
+(() => {
+const scope = globalThis as typeof globalThis & { __fpsCaptureInstalled?: boolean };
+if (scope.__fpsCaptureInstalled) return;
+scope.__fpsCaptureInstalled = true;
+
+let overlay: HTMLElement | undefined;
+let captureState: FpsState | undefined;
+const viewportElement = () => document.scrollingElement ?? document.documentElement;
+const pageHeight = () => viewportElement().scrollHeight;
+const pageSample = (): PageSample => ({
+  viewportW: window.innerWidth,
+  viewportH: window.innerHeight,
+  clientW: viewportElement().clientWidth,
+  clientH: viewportElement().clientHeight,
+  pageH: pageHeight(),
+  pixelRatio: window.devicePixelRatio,
+  x: window.scrollX,
+  y: window.scrollY,
+});
 
 interface FpsState {
   x: number;
@@ -37,30 +43,13 @@ interface FpsState {
 }
 
 /** 量測頁面、移除廣告、觸發 lazy-load、記錄 sticky 元素基準位置。 */
-export async function pagePrepare(maxHeight: number): Promise<PrepareResult | null> {
+async function pagePrepare(maxHeight: number): Promise<PrepareResult | null> {
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   const root = document.documentElement;
-  const getTotal = () =>
-    Math.max(
-      root.scrollHeight,
-      document.body ? document.body.scrollHeight : 0,
-      root.offsetHeight,
-    );
   const setProp = (el: HTMLElement, prop: string, val: string, pri: string) => {
     if (val) el.style.setProperty(prop, val, pri);
     else el.style.removeProperty(prop);
   };
-
-  const w = window as unknown as { __fps?: FpsState };
-
-  // 若上一次異常中斷，先還原
-  if (w.__fps) {
-    try {
-      w.__fps.restore();
-    } catch {
-      /* ignore */
-    }
-  }
 
   const state: FpsState = {
     x: window.scrollX,
@@ -76,7 +65,7 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult | nu
     findAds: () => [],
     restore: () => {},
   };
-  w.__fps = state;
+  captureState = state;
 
   // ---- 廣告偵測 ----
   const AD_SELECTORS = [
@@ -196,7 +185,7 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult | nu
     const vh = window.innerHeight;
     const out: HTMLElement[] = [];
     const check = (el: HTMLElement, isHeuristic: boolean) => {
-      if (el === document.body || el === root || el.id === '__fps_overlay') return;
+      if (el === document.body || el === root || el === overlay) return;
       if (state.adSet.has(el)) return;
       // 已被隱藏的祖先涵蓋
       for (let p = el.parentElement; p; p = p.parentElement) {
@@ -235,7 +224,6 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult | nu
   };
 
   const collapseAds = () => {
-    let n = 0;
     for (const el of state.findAds()) {
       state.ads.push({
         el,
@@ -244,9 +232,7 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult | nu
       });
       state.adSet.add(el);
       el.style.setProperty('display', 'none', 'important');
-      n++;
     }
-    return n;
   };
 
   // 關閉平滑捲動，避免捲動動畫造成截圖位置不準
@@ -255,21 +241,21 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult | nu
   const vh = window.innerHeight;
 
   // 先移除廣告（讓高度先收合），再由上往下捲動一遍觸發 lazy-load，之後再清一次晚載入的廣告
-  let adsRemoved = collapseAds();
+  collapseAds();
   window.scrollTo(0, 0);
   let y = 0;
   let guard = 0;
-  while (y < Math.min(getTotal(), maxHeight) && guard++ < 200) {
+  while (y < Math.min(pageHeight(), maxHeight) && guard++ < 200) {
     y += Math.max(200, Math.floor(vh * 0.8));
     window.scrollTo(0, y);
     await sleep(100);
-    if (w.__fps !== state) return null;
+    if (captureState !== state) return null;
   }
-  adsRemoved += collapseAds();
+  collapseAds();
   window.scrollTo(0, 0);
   await sleep(300);
-  if (w.__fps !== state) return null;
-  adsRemoved += collapseAds();
+  if (captureState !== state) return null;
+  collapseAds();
 
   // 記錄 sticky 元素的原始位置（此時捲動位置為 0），跳過 SVG / script 等非版面子樹
   if (document.body) {
@@ -277,7 +263,7 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult | nu
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, {
       acceptNode(node) {
         const el = node as Element;
-        if (el.id === '__fps_overlay' || skipTags.has(el.tagName)) return NodeFilter.FILTER_REJECT;
+        if (el === overlay || skipTags.has(el.tagName)) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       },
     });
@@ -293,7 +279,7 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult | nu
   state.adObserver = new MutationObserver((mutations) => {
     for (const m of mutations) {
       for (const node of Array.from(m.addedNodes)) {
-        if (node instanceof Element && node.id !== '__fps_overlay') {
+        if (node instanceof Element && node !== overlay) {
           state.pendingAdNodes.add(node);
         }
       }
@@ -301,16 +287,10 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult | nu
   });
   state.adObserver.observe(root, { childList: true, subtree: true });
 
-  const total = getTotal();
   return {
-    viewportW: window.innerWidth,
-    viewportH: vh,
-    clientW: root.clientWidth,
-    totalH: Math.min(total, maxHeight),
-    truncated: total > maxHeight,
+    ...pageSample(),
     title: document.title,
     url: location.href,
-    adsRemoved,
   };
 }
 
@@ -321,42 +301,28 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult | nu
  *   每一段都重新掃描，所以捲動後才出現/變成 fixed 的元素也能處理。
  * - 實際上會隨內容捲動的元素（例如位於 transform 容器內）不隱藏。
  * - sticky 元素：目前位置與原始位置不同（正被黏住）時隱藏。
- * - 完成後隱藏進度提示，確保不會被拍進截圖。
+ * - 逐段擷取期間持續隱藏進度提示，避免閃爍或被拍進截圖。
  */
-export async function pageScrollTo(
+async function pageScrollTo(
   y: number,
   index: number,
   count: number,
-  progressText?: string,
-  progressRatio?: number,
-): Promise<ScrollResult> {
+): Promise<PageSample | null> {
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-  const w = window as unknown as { __fps?: FpsState };
-  const st = w.__fps;
+  const st = captureState;
+  if (!st) return null;
   const isFirst = index === 0;
   const isLast = index === count - 1;
   const body = document.body;
 
-  // 若有傳入進度資訊，先更新進度提示（省去一次獨立的 executeScript IPC）
-  const overlay = document.getElementById('__fps_overlay');
-  if (overlay && progressText !== undefined) {
-    const sr = overlay.shadowRoot;
-    const label = sr?.getElementById('l');
-    const fill = sr?.getElementById('f');
-    if (label) label.textContent = progressText;
-    if (fill && progressRatio !== undefined) {
-      fill.style.width = `${Math.round(Math.max(0, Math.min(1, progressRatio)) * 100)}%`;
-    }
-  }
+  if (isFirst) overlay?.style.setProperty('visibility', 'hidden', 'important');
 
   // 上一段的隱藏先還原，才能正確量測
-  if (st) {
-    for (const s of st.hidden) {
-      if (s.vis) s.el.style.setProperty('visibility', s.vis, s.pri);
-      else s.el.style.removeProperty('visibility');
-    }
-    st.hidden = [];
+  for (const s of st.hidden) {
+    if (s.vis) s.el.style.setProperty('visibility', s.vis, s.pri);
+    else s.el.style.removeProperty('visibility');
   }
+  st.hidden = [];
 
   const skipTags = new Set(['SVG', 'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE', 'BR', 'WBR']);
   const walkElements = (cb: (el: HTMLElement) => void) => {
@@ -364,7 +330,7 @@ export async function pageScrollTo(
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_ELEMENT, {
       acceptNode(node) {
         const el = node as Element;
-        if (el.id === '__fps_overlay' || skipTags.has(el.tagName)) return NodeFilter.FILTER_REJECT;
+      if (el === overlay || skipTags.has(el.tagName)) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       },
     });
@@ -376,7 +342,7 @@ export async function pageScrollTo(
   // 捲動前：記錄目前為 fixed 的元素在視窗中的位置（純讀取）
   const before = new Map<HTMLElement, number>();
   const prevY = window.scrollY;
-  if (st && body && count > 1) {
+  if (body && count > 1) {
     walkElements((el) => {
       if (getComputedStyle(el).position === 'fixed') {
         before.set(el, el.getBoundingClientRect().top);
@@ -386,6 +352,7 @@ export async function pageScrollTo(
 
   window.scrollTo(0, y);
   await sleep(60);
+  if (captureState !== st) return null;
   const delta = window.scrollY - prevY;
 
   // 讀寫分離：先收集所有要隱藏的元素，最後再批次寫入 style，避免 layout thrashing
@@ -398,7 +365,7 @@ export async function pageScrollTo(
     }
   };
 
-  if (st && body && count > 1) {
+  if (body && count > 1) {
     const vh = window.innerHeight;
     walkElements((el) => {
       const cs = getComputedStyle(el);
@@ -428,51 +395,41 @@ export async function pageScrollTo(
   }
 
   // 晚載入的廣告（增量檢查，僅掃描新插入的節點，用 visibility 隱藏不改變版面高度）
-  if (st) {
-    for (const el of st.findAds(true)) {
-      markHide(el);
-    }
+  for (const el of st.findAds(true)) {
+    markHide(el);
   }
 
   // 批次寫入隱藏樣式
-  if (st && toHide.length > 0) {
-    for (const el of toHide) {
-      st.hidden.push({
-        el,
-        vis: el.style.getPropertyValue('visibility'),
-        pri: el.style.getPropertyPriority('visibility'),
-      });
-      el.style.setProperty('visibility', 'hidden', 'important');
-    }
+  for (const el of toHide) {
+    st.hidden.push({
+      el,
+      vis: el.style.getPropertyValue('visibility'),
+      pri: el.style.getPropertyPriority('visibility'),
+    });
+    el.style.setProperty('visibility', 'hidden', 'important');
   }
-
-  // 截圖前先隱藏進度提示
-  if (overlay) overlay.style.setProperty('visibility', 'hidden', 'important');
 
   // 背景分頁會暫停 requestAnimationFrame，不能阻止擷取中止與復原。
   await Promise.race([
     new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))).then(() => sleep(120)),
     sleep(300),
   ]);
-  return { y: window.scrollY };
+  return captureState === st ? pageSample() : null;
 }
 
 /** 還原頁面狀態（不含進度提示）。 */
-export function pageRestore(): void {
-  const w = window as unknown as { __fps?: FpsState };
-  const st = w.__fps;
-  if (!st) return;
-  st.restore();
-  delete w.__fps;
+function pageRestore(): void {
+  const st = captureState;
+  captureState = undefined;
+  st?.restore();
 }
 
 /** 在頁面右下角顯示/更新進度提示（動畫 + 進度條）。ratio 為 0~1。 */
-export function pageProgress(text: string, ratio: number, nextStep: string): void {
-  const ID = '__fps_overlay';
-  let host = document.getElementById(ID);
+function pageProgress({ text, ratio, hint: nextStep }: Progress): void {
+  let host = overlay;
   if (!host) {
     host = document.createElement('div');
-    host.id = ID;
+    host.dataset.fpsOverlay = '';
     host.style.cssText =
       'all:initial;position:fixed;right:20px;bottom:20px;z-index:2147483647;pointer-events:none;';
     const shadow = host.attachShadow({ mode: 'open' });
@@ -514,6 +471,7 @@ export function pageProgress(text: string, ratio: number, nextStep: string): voi
     card.append(row, track, hint);
     shadow.appendChild(card);
     document.documentElement.appendChild(host);
+    overlay = host;
   }
 
   const sr = host.shadowRoot;
@@ -526,7 +484,88 @@ export function pageProgress(text: string, ratio: number, nextStep: string): voi
   host.style.setProperty('visibility', 'visible', 'important');
 }
 
-/** 移除進度提示。 */
-export function pageCloseProgress(): void {
-  document.getElementById('__fps_overlay')?.remove();
-}
+let closeActive: (() => void) | undefined;
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (!port.name.startsWith('fps-capture:') || port.sender?.id !== chrome.runtime.id) return;
+  closeActive?.();
+  let closed = false;
+  let timer: number;
+  let inFlight = false;
+  const onVisibility = () => { if (document.hidden) close(); };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    closeActive = undefined;
+    window.clearTimeout(timer);
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('pagehide', close);
+    try {
+      pageRestore();
+    } finally {
+      overlay?.remove();
+      overlay = undefined;
+      port.disconnect();
+    }
+  };
+  const renew = (ms: number) => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(close, ms);
+  };
+  const run = async (request: PageRequest): Promise<PageReply> => {
+    switch (request.command) {
+      case 'prepare': {
+        if (captureState) return { ok: false };
+        pageProgress(request.input.progress);
+        const output = await pagePrepare(request.input.maxHeight);
+        return output ? { ok: true, output } : { ok: false };
+      }
+      case 'scroll': {
+        const { y, index, count } = request.input;
+        const output = await pageScrollTo(y, index, count);
+        return output ? { ok: true, output } : { ok: false };
+      }
+      case 'sample':
+        return { ok: true, output: pageSample() };
+      case 'restore':
+        pageRestore();
+        pageProgress(request.input);
+        return { ok: true, output: undefined };
+    }
+  };
+
+  closeActive = close;
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    close();
+  });
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('pagehide', close);
+  if (document.hidden) return close();
+  renew(15_000);
+  port.onMessage.addListener(async (request: PageRequest) => {
+    if (closed || inFlight) return;
+    inFlight = true;
+    // 預捲需要較長時間；其他步驟若不再收到指令，頁面也會自行復原。
+    renew(request.command === 'prepare' ? 30_000 : 15_000);
+    let reply: PageReply;
+    try {
+      reply = await run(request);
+    } catch (error) {
+      if (closed) return;
+      console.error(error);
+      reply = { ok: false };
+    } finally {
+      inFlight = false;
+    }
+    if (!closed) {
+      renew(15_000);
+      try {
+        port.postMessage(reply);
+      } catch {
+        close();
+      }
+    }
+  });
+});
+})();

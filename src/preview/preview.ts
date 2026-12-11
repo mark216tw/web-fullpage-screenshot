@@ -458,7 +458,7 @@ async function initHistory() {
 
 async function showCaptureError(key: string, viewport: boolean) {
   showError(key);
-  if (!['errTabChanged', 'errPageChanged', 'errCapture'].includes(key)) return;
+  if (!['errTabChanged', 'errPageChanged', 'errCapture', 'errCaptureUnstable'].includes(key)) return;
   const previewTab = await chrome.tabs.getCurrent().catch(() => undefined);
   const sourceId = previewTab?.openerTabId;
   if (sourceId === undefined) return;
