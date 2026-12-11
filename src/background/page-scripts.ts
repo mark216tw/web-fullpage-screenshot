@@ -37,7 +37,7 @@ interface FpsState {
 }
 
 /** 量測頁面、移除廣告、觸發 lazy-load、記錄 sticky 元素基準位置。 */
-export async function pagePrepare(maxHeight: number): Promise<PrepareResult> {
+export async function pagePrepare(maxHeight: number): Promise<PrepareResult | null> {
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   const root = document.documentElement;
   const getTotal = () =>
@@ -230,8 +230,8 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult> {
     state.hidden = [];
     for (const a of state.ads) setProp(a.el, 'display', a.display, a.pri);
     state.ads = [];
-    setProp(root, 'scroll-behavior', state.sb, state.sbPri);
     window.scrollTo(state.x, state.y);
+    setProp(root, 'scroll-behavior', state.sb, state.sbPri);
   };
 
   const collapseAds = () => {
@@ -263,10 +263,12 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult> {
     y += Math.max(200, Math.floor(vh * 0.8));
     window.scrollTo(0, y);
     await sleep(100);
+    if (w.__fps !== state) return null;
   }
   adsRemoved += collapseAds();
   window.scrollTo(0, 0);
   await sleep(300);
+  if (w.__fps !== state) return null;
   adsRemoved += collapseAds();
 
   // 記錄 sticky 元素的原始位置（此時捲動位置為 0），跳過 SVG / script 等非版面子樹
@@ -447,9 +449,11 @@ export async function pageScrollTo(
   // 截圖前先隱藏進度提示
   if (overlay) overlay.style.setProperty('visibility', 'hidden', 'important');
 
-  // 等兩個 frame，確保畫面已重繪
-  await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-  await sleep(120);
+  // 背景分頁會暫停 requestAnimationFrame，不能阻止擷取中止與復原。
+  await Promise.race([
+    new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))).then(() => sleep(120)),
+    sleep(300),
+  ]);
   return { y: window.scrollY };
 }
 
@@ -463,7 +467,7 @@ export function pageRestore(): void {
 }
 
 /** 在頁面右下角顯示/更新進度提示（動畫 + 進度條）。ratio 為 0~1。 */
-export function pageProgress(text: string, ratio: number): void {
+export function pageProgress(text: string, ratio: number, nextStep: string): void {
   const ID = '__fps_overlay';
   let host = document.getElementById(ID);
   if (!host) {
@@ -475,7 +479,8 @@ export function pageProgress(text: string, ratio: number): void {
 
     const card = document.createElement('div');
     card.style.cssText =
-      'display:flex;flex-direction:column;gap:8px;min-width:210px;padding:12px 16px;border-radius:12px;' +
+      'display:flex;flex-direction:column;gap:8px;width:max-content;max-width:min(340px,calc(100vw - 72px));' +
+      'padding:12px 16px;border-radius:12px;' +
       'background:rgba(15,23,42,0.92);color:#fff;box-shadow:0 6px 24px rgba(0,0,0,0.35);' +
       'font:600 13px/1.4 system-ui,"Segoe UI","Microsoft JhengHei",sans-serif;';
 
@@ -491,7 +496,12 @@ export function pageProgress(text: string, ratio: number): void {
     });
     const label = document.createElement('span');
     label.id = 'l';
+    label.setAttribute('role', 'status');
     row.append(spinner, label);
+
+    const hint = document.createElement('div');
+    hint.id = 'h';
+    hint.style.cssText = 'font-weight:400;color:#e2e8f0;';
 
     const track = document.createElement('div');
     track.style.cssText = 'height:6px;border-radius:3px;background:rgba(255,255,255,0.2);overflow:hidden;';
@@ -501,7 +511,7 @@ export function pageProgress(text: string, ratio: number): void {
       'height:100%;width:0%;border-radius:3px;background:#f59e0b;transition:width 0.25s ease;';
     track.appendChild(fill);
 
-    card.append(row, track);
+    card.append(row, track, hint);
     shadow.appendChild(card);
     document.documentElement.appendChild(host);
   }
@@ -509,8 +519,10 @@ export function pageProgress(text: string, ratio: number): void {
   const sr = host.shadowRoot;
   const label = sr?.getElementById('l');
   const fill = sr?.getElementById('f');
-  if (label) label.textContent = text;
+  const hint = sr?.getElementById('h');
+  if (label && label.textContent !== text) label.textContent = text;
   if (fill) fill.style.width = `${Math.round(Math.max(0, Math.min(1, ratio)) * 100)}%`;
+  if (hint && hint.textContent !== nextStep) hint.textContent = nextStep;
   host.style.setProperty('visibility', 'visible', 'important');
 }
 

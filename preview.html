@@ -10,6 +10,7 @@
   <body>
     <header class="toolbar">
       <div class="group">
+        <a class="toolbar-link" href="?recent" data-i18n="recentTitle">最近截圖</a>
         <button id="btn-copy" class="primary" data-i18n="btnCopy" disabled>複製</button>
         <div class="menu-wrap">
           <button
@@ -90,10 +91,25 @@
         </button>
       </div>
     </header>
+    <div id="capture-notices" class="capture-notices" role="status" hidden>
+      <p id="notice-truncated" data-i18n="badgeTruncatedTip" hidden></p>
+      <p id="notice-scaled" data-i18n="badgeScaledTip" hidden></p>
+    </div>
     <main id="stage" class="stage">
-      <p id="status" class="status" data-i18n="pvLoading">載入中…</p>
+      <p id="status" class="status" role="status" data-i18n="pvLoading">載入中…</p>
+      <p id="retry-hint" hidden></p>
+      <button id="back-to-source" class="primary" aria-describedby="retry-hint" data-i18n="backToSource" hidden>返回原分頁</button>
+      <section id="history" class="history" aria-labelledby="history-title" hidden>
+        <div class="history-header">
+          <h1 id="history-title" tabindex="-1" data-i18n="recentTitle">最近截圖</h1>
+          <button id="history-clear" data-i18n="recentClear" hidden>清空紀錄</button>
+        </div>
+        <p data-i18n="recentDescription">只在這台裝置保留最近 5 張截圖。</p>
+        <p id="history-status" role="status"></p>
+        <ul id="history-list"></ul>
+      </section>
       <img id="shot" alt="" hidden />
     </main>
-    <div id="toast" class="toast" hidden></div>
+    <div id="toast" class="toast" role="status" hidden></div>
   </body>
 </html>

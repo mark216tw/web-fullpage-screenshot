@@ -1,5 +1,5 @@
 import './preview.css';
-import { getShot } from '../lib/db';
+import { deleteShots, getShot, listShots } from '../lib/db';
 import type { ShotRecord } from '../lib/db';
 import { buildPdf } from '../lib/pdf';
 
@@ -390,11 +390,107 @@ buttons.pdf.onclick = () =>
 
 quality.oninput = () => (qualityOut.textContent = quality.value);
 
+// ---- 最近截圖 ----
+async function initHistory() {
+  const list = $<HTMLUListElement>('history-list');
+  const message = $<HTMLParagraphElement>('history-status');
+  const clear = $<HTMLButtonElement>('history-clear');
+  const heading = $<HTMLHeadingElement>('history-title');
+  const date = new Intl.DateTimeFormat(document.documentElement.lang, {
+    dateStyle: 'medium', timeStyle: 'short',
+  });
+
+  document.title = t('recentTitle');
+  document.body.classList.add('history-view');
+  $('history').hidden = false;
+  statusEl.hidden = true;
+
+  async function refresh() {
+    const shots = await listShots();
+    list.replaceChildren();
+    clear.hidden = shots.length === 0;
+    clear.disabled = false;
+    message.textContent = shots.length ? '' : t('recentEmpty');
+    for (const item of shots) {
+      const row = document.createElement('li');
+      const link = document.createElement('a');
+      const details = document.createElement('small');
+      const remove = document.createElement('button');
+      const name = item.title || t('recentUntitled');
+      link.href = `?id=${encodeURIComponent(item.id)}`;
+      link.textContent = name;
+      const mode = t(item.mode === 'viewport' ? 'menuViewport' : 'menuCapture');
+      details.textContent = `${mode} · ${date.format(item.createdAt)} · ${item.width} × ${item.height} px`;
+      link.append(details);
+      remove.textContent = t('recentDelete');
+      remove.setAttribute('aria-label', t('recentDeleteNamed', name));
+      remove.onclick = () => void removeShots(item.id);
+      row.append(link, remove);
+      list.append(row);
+    }
+  }
+
+  async function removeShots(id?: string) {
+    const controls = [clear, ...list.querySelectorAll('button')];
+    controls.forEach((button) => (button.disabled = true));
+    try {
+      await deleteShots(id);
+      await refresh();
+      heading.focus();
+    } catch (e) {
+      console.error(e);
+      message.textContent = t('recentFailed');
+      controls.forEach((button) => (button.disabled = false));
+    }
+  }
+
+  clear.onclick = () => {
+    if (window.confirm(t('recentConfirmClear'))) void removeShots();
+  };
+  message.textContent = t('pvLoading');
+  try {
+    await refresh();
+  } catch (e) {
+    console.error(e);
+    message.textContent = t('recentFailed');
+  }
+}
+
+async function showCaptureError(key: string, viewport: boolean) {
+  showError(key);
+  if (!['errTabChanged', 'errPageChanged', 'errCapture'].includes(key)) return;
+  const previewTab = await chrome.tabs.getCurrent().catch(() => undefined);
+  const sourceId = previewTab?.openerTabId;
+  if (sourceId === undefined) return;
+
+  const hint = $('retry-hint');
+  const back = $<HTMLButtonElement>('back-to-source');
+  hint.textContent = t(viewport ? 'retryViewportHint' : 'retryFullHint');
+  hint.hidden = false;
+  back.hidden = false;
+  back.onclick = async () => {
+    back.disabled = true;
+    try {
+      const source = await chrome.tabs.update(sourceId, { active: true });
+      if (!source) throw new Error('Source tab unavailable');
+      await chrome.windows.update(source.windowId, { focused: true });
+    } catch (e) {
+      console.error(e);
+      showError('errSourceUnavailable');
+      hint.hidden = true;
+      back.hidden = true;
+    } finally {
+      back.disabled = false;
+    }
+  };
+}
+
 // ---- 載入 ----
 async function init() {
   const params = new URLSearchParams(location.search);
+  if (params.has('recent')) return initHistory();
   const err = params.get('error');
-  if (err) return showError(err);
+  if (err) return showCaptureError(err, params.get('mode') === 'viewport');
 
   const id = params.get('id');
   if (!id) return showError('errNotFound');
@@ -422,6 +518,11 @@ async function init() {
   metaDim.hidden = false;
   badgeScaled.hidden = !shot.scaled;
   badgeTruncated.hidden = !shot.truncated;
+  $('notice-truncated').hidden = !shot.truncated;
+  const scaledNotice = $('notice-scaled');
+  scaledNotice.hidden = !shot.scaled;
+  if (shot.scaled && !shot.truncated) scaledNotice.textContent = t('noticeScaledOnly');
+  $('capture-notices').hidden = !shot.truncated && !shot.scaled;
 
   Object.values(buttons).forEach((b) => (b.disabled = false));
   fitMode = 'all';

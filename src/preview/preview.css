@@ -61,7 +61,8 @@ body {
   gap: 8px;
 }
 
-button {
+button,
+.toolbar-link {
   padding: 6px 14px;
   border: 1px solid rgba(255, 255, 255, 0.35);
   border-radius: 6px;
@@ -72,18 +73,25 @@ button {
   transition: background 0.15s, border-color 0.15s, transform 0.05s;
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled),
+.toolbar-link:hover {
   background: rgba(255, 255, 255, 0.28);
   border-color: #fff;
 }
 
-button:active:not(:disabled) {
+button:active:not(:disabled),
+.toolbar-link:active {
   transform: translateY(1px);
 }
 
-button:focus-visible {
+button:focus-visible,
+.toolbar-link:focus-visible {
   outline: 2px solid #fbbf24;
   outline-offset: 2px;
+}
+
+.toolbar-link {
+  text-decoration: none;
 }
 
 button.primary {
@@ -230,6 +238,22 @@ button:disabled {
   background: #f59e0b;
   color: #1f2937;
 }
+
+.capture-notices {
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  border-inline-start: 4px solid #f59e0b;
+  background: var(--panel);
+}
+
+.capture-notices p {
+  margin: 4px 0;
+}
+
+#retry-hint {
+  color: var(--muted);
+}
+
 .stage {
   flex: 1;
   overflow: auto;
@@ -255,6 +279,66 @@ button:disabled {
   margin-left: auto;
   margin-right: auto;
   color: #b91c1c;
+}
+
+.history {
+  max-width: 720px;
+  margin: 16px auto;
+  text-align: start;
+}
+
+.history-header, .history li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.history h1 {
+  margin: 0;
+}
+
+.history p, .history small {
+  color: var(--muted);
+}
+
+.history ul {
+  padding: 0;
+  list-style: none;
+}
+
+.history li {
+  margin-bottom: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.history a {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.history small {
+  display: block;
+}
+
+.history button {
+  flex: none;
+  border-color: var(--border);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.history button:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--bg);
+}
+
+body.history-view .toolbar {
+  display: none;
 }
 
 @media (prefers-color-scheme: dark) {
