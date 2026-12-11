@@ -29,7 +29,10 @@ interface FpsState {
   adSet: WeakSet<Element>;
   /** sticky 元素在 scrollY=0 時的文件座標。 */
   sticky: Map<HTMLElement, number>;
-  findAds: () => HTMLElement[];
+  /** 監聽擷取期間新插入的節點，供增量廣告檢查使用。 */
+  adObserver: MutationObserver | null;
+  pendingAdNodes: Set<Element>;
+  findAds: (incremental?: boolean) => HTMLElement[];
   restore: () => void;
 }
 
@@ -68,6 +71,8 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult> {
     ads: [],
     adSet: new WeakSet<Element>(),
     sticky: new Map<HTMLElement, number>(),
+    adObserver: null,
+    pendingAdNodes: new Set<Element>(),
     findAds: () => [],
     restore: () => {},
   };
@@ -113,42 +118,114 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult> {
     'sponsored',
   ]);
 
-  state.findAds = () => {
-    const found = new Set<HTMLElement>();
-    try {
-      document.querySelectorAll<HTMLElement>(AD_SELECTORS).forEach((e) => found.add(e));
-    } catch {
-      /* selector 不支援時略過 */
+  const STRONG_AD_CHILD = 'iframe,ins,[data-ad-slot],[data-ad-client],[data-google-query-id]';
+  // 純靠 class/id token 命中時，排除常見語意內容與非版面標籤，降低誤殺
+  const SAFE_HEURISTIC_TAGS = new Set([
+    'MAIN',
+    'ARTICLE',
+    'NAV',
+    'HEADER',
+    'FOOTER',
+    'FORM',
+    'TABLE',
+    'THEAD',
+    'TBODY',
+    'TR',
+    'TD',
+    'TH',
+    'PRE',
+    'CODE',
+    'P',
+    'H1',
+    'H2',
+    'H3',
+    'H4',
+    'H5',
+    'H6',
+    'SVG',
+    'SCRIPT',
+    'STYLE',
+    'LINK',
+    'META',
+    'NOSCRIPT',
+    'TEMPLATE',
+  ]);
+
+  const hasAdToken = (el: Element): boolean => {
+    const cls = typeof (el as HTMLElement).className === 'string'
+      ? (el as HTMLElement).className
+      : (el.getAttribute('class') ?? '');
+    if (!el.id && !cls) return false;
+    const tokens = `${el.id} ${cls}`.toLowerCase().split(/[\s\-_:.]+/);
+    return tokens.some((t) => AD_TOKENS.has(t));
+  };
+
+  state.findAds = (incremental = false) => {
+    const explicit = new Set<HTMLElement>();
+    const heuristic = new Set<HTMLElement>();
+
+    if (incremental) {
+      if (state.pendingAdNodes.size === 0) return [];
+      const nodes = Array.from(state.pendingAdNodes);
+      state.pendingAdNodes.clear();
+      for (const node of nodes) {
+        if (!node.isConnected) continue;
+        try {
+          if (node instanceof HTMLElement && node.matches(AD_SELECTORS)) explicit.add(node);
+          node.querySelectorAll<HTMLElement>(AD_SELECTORS).forEach((e) => explicit.add(e));
+        } catch {
+          /* selector 不支援時略過 */
+        }
+        if (node instanceof HTMLElement && hasAdToken(node)) heuristic.add(node);
+        node.querySelectorAll<HTMLElement>('[id],[class]').forEach((el) => {
+          if (hasAdToken(el)) heuristic.add(el);
+        });
+      }
+    } else {
+      state.pendingAdNodes.clear();
+      try {
+        document.querySelectorAll<HTMLElement>(AD_SELECTORS).forEach((e) => explicit.add(e));
+      } catch {
+        /* selector 不支援時略過 */
+      }
+      document.querySelectorAll<HTMLElement>('[id],[class]').forEach((el) => {
+        if (hasAdToken(el)) heuristic.add(el);
+      });
     }
-    document.querySelectorAll<HTMLElement>('[id],[class]').forEach((el) => {
-      const cls = typeof el.className === 'string' ? el.className : (el.getAttribute('class') ?? '');
-      const tokens = `${el.id} ${cls}`.toLowerCase().split(/[\s\-_:.]+/);
-      if (tokens.some((t) => AD_TOKENS.has(t))) found.add(el);
-    });
 
     const vh = window.innerHeight;
     const out: HTMLElement[] = [];
-    for (const el of found) {
-      if (el === document.body || el === root || el.id === '__fps_overlay') continue;
-      if (state.adSet.has(el)) continue;
+    const check = (el: HTMLElement, isHeuristic: boolean) => {
+      if (el === document.body || el === root || el.id === '__fps_overlay') return;
+      if (state.adSet.has(el)) return;
       // 已被隱藏的祖先涵蓋
-      let covered = false;
       for (let p = el.parentElement; p; p = p.parentElement) {
-        if (state.adSet.has(p)) {
-          covered = true;
-          break;
-        }
+        if (state.adSet.has(p)) return;
       }
-      if (covered) continue;
       // 過大或含主要內容的容器，多半是命名巧合，不處理
-      if (el.offsetHeight > vh * 1.5) continue;
-      if (el.querySelector('main,article')) continue;
+      if (el.offsetHeight > vh * 1.5) return;
+      if (el.querySelector('main,article')) return;
+      // 純 token 比對的額外保護：避免誤殺文章或主內容區內的正常元素
+      if (isHeuristic) {
+        if (SAFE_HEURISTIC_TAGS.has(el.tagName)) return;
+        if (el.closest('article,main') && !el.querySelector(STRONG_AD_CHILD)) return;
+      }
       out.push(el);
+    };
+
+    for (const el of explicit) check(el, false);
+    for (const el of heuristic) {
+      if (!explicit.has(el)) check(el, true);
     }
     return out;
   };
 
   state.restore = () => {
+    if (state.adObserver) {
+      state.adObserver.disconnect();
+      state.adObserver = null;
+    }
+    state.pendingAdNodes.clear();
     for (const s of state.hidden) setProp(s.el, 'visibility', s.vis, s.pri);
     state.hidden = [];
     for (const a of state.ads) setProp(a.el, 'display', a.display, a.pri);
@@ -192,13 +269,35 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult> {
   await sleep(300);
   adsRemoved += collapseAds();
 
-  // 記錄 sticky 元素的原始位置（此時捲動位置為 0）
-  const all = document.body ? document.body.querySelectorAll<HTMLElement>('*') : [];
-  for (const el of Array.from(all)) {
-    if (getComputedStyle(el).position === 'sticky') {
-      state.sticky.set(el, el.getBoundingClientRect().top + window.scrollY);
+  // 記錄 sticky 元素的原始位置（此時捲動位置為 0），跳過 SVG / script 等非版面子樹
+  if (document.body) {
+    const skipTags = new Set(['SVG', 'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE', 'BR', 'WBR']);
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, {
+      acceptNode(node) {
+        const el = node as Element;
+        if (el.id === '__fps_overlay' || skipTags.has(el.tagName)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    for (let cur = walker.nextNode(); cur; cur = walker.nextNode()) {
+      const el = cur as HTMLElement;
+      if (getComputedStyle(el).position === 'sticky') {
+        state.sticky.set(el, el.getBoundingClientRect().top + window.scrollY);
+      }
     }
   }
+
+  // 啟動 MutationObserver，後續每段只針對新插入的節點做增量廣告檢查
+  state.adObserver = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      for (const node of Array.from(m.addedNodes)) {
+        if (node instanceof Element && node.id !== '__fps_overlay') {
+          state.pendingAdNodes.add(node);
+        }
+      }
+    }
+  });
+  state.adObserver.observe(root, { childList: true, subtree: true });
 
   const total = getTotal();
   return {
@@ -222,13 +321,31 @@ export async function pagePrepare(maxHeight: number): Promise<PrepareResult> {
  * - sticky 元素：目前位置與原始位置不同（正被黏住）時隱藏。
  * - 完成後隱藏進度提示，確保不會被拍進截圖。
  */
-export async function pageScrollTo(y: number, index: number, count: number): Promise<ScrollResult> {
+export async function pageScrollTo(
+  y: number,
+  index: number,
+  count: number,
+  progressText?: string,
+  progressRatio?: number,
+): Promise<ScrollResult> {
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   const w = window as unknown as { __fps?: FpsState };
   const st = w.__fps;
   const isFirst = index === 0;
   const isLast = index === count - 1;
   const body = document.body;
+
+  // 若有傳入進度資訊，先更新進度提示（省去一次獨立的 executeScript IPC）
+  const overlay = document.getElementById('__fps_overlay');
+  if (overlay && progressText !== undefined) {
+    const sr = overlay.shadowRoot;
+    const label = sr?.getElementById('l');
+    const fill = sr?.getElementById('f');
+    if (label) label.textContent = progressText;
+    if (fill && progressRatio !== undefined) {
+      fill.style.width = `${Math.round(Math.max(0, Math.min(1, progressRatio)) * 100)}%`;
+    }
+  }
 
   // 上一段的隱藏先還原，才能正確量測
   if (st) {
@@ -239,63 +356,85 @@ export async function pageScrollTo(y: number, index: number, count: number): Pro
     st.hidden = [];
   }
 
-  // 捲動前：記錄目前為 fixed 的元素在視窗中的位置
+  const skipTags = new Set(['SVG', 'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE', 'BR', 'WBR']);
+  const walkElements = (cb: (el: HTMLElement) => void) => {
+    if (!body) return;
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_ELEMENT, {
+      acceptNode(node) {
+        const el = node as Element;
+        if (el.id === '__fps_overlay' || skipTags.has(el.tagName)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    for (let cur = walker.nextNode(); cur; cur = walker.nextNode()) {
+      cb(cur as HTMLElement);
+    }
+  };
+
+  // 捲動前：記錄目前為 fixed 的元素在視窗中的位置（純讀取）
   const before = new Map<HTMLElement, number>();
   const prevY = window.scrollY;
   if (st && body && count > 1) {
-    for (const el of Array.from(body.querySelectorAll<HTMLElement>('*'))) {
+    walkElements((el) => {
       if (getComputedStyle(el).position === 'fixed') {
         before.set(el, el.getBoundingClientRect().top);
       }
-    }
+    });
   }
 
   window.scrollTo(0, y);
   await sleep(60);
   const delta = window.scrollY - prevY;
 
+  // 讀寫分離：先收集所有要隱藏的元素，最後再批次寫入 style，避免 layout thrashing
+  const toHide: HTMLElement[] = [];
+  const toHideSet = new Set<HTMLElement>();
+  const markHide = (el: HTMLElement) => {
+    if (!toHideSet.has(el)) {
+      toHideSet.add(el);
+      toHide.push(el);
+    }
+  };
+
   if (st && body && count > 1) {
     const vh = window.innerHeight;
-    const hide = (el: HTMLElement) => {
-      st.hidden.push({
-        el,
-        vis: el.style.getPropertyValue('visibility'),
-        pri: el.style.getPropertyPriority('visibility'),
-      });
-      el.style.setProperty('visibility', 'hidden', 'important');
-    };
-
-    for (const el of Array.from(body.querySelectorAll<HTMLElement>('*'))) {
-      if (el.id === '__fps_overlay') continue;
+    walkElements((el) => {
       const cs = getComputedStyle(el);
       const pos = cs.position;
 
       if (pos === 'fixed') {
-        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        if (cs.display === 'none' || cs.visibility === 'hidden') return;
         const r = el.getBoundingClientRect();
-        if (r.width === 0 && r.height === 0) continue;
+        if (r.width === 0 && r.height === 0) return;
 
         // 捲動後在視窗中的位置跟著移動 -> 其實是跟著內容捲動，不是真的 fixed
         const prevTop = before.get(el);
-        if (prevTop !== undefined && Math.abs(delta) > 1 && Math.abs(r.top - prevTop) > 1) continue;
+        if (prevTop !== undefined && Math.abs(delta) > 1 && Math.abs(r.top - prevTop) > 1) return;
 
         const atTop = r.top <= 1;
         const atBottom = r.bottom >= vh - 1;
         const zoneTop = atTop ? true : atBottom ? false : (r.top + r.bottom) / 2 < vh / 2;
         const keep = zoneTop ? isFirst : isLast;
-        if (!keep) hide(el);
+        if (!keep) markHide(el);
       } else if (pos === 'sticky') {
         const base = st.sticky.get(el);
-        if (base === undefined) continue;
+        if (base === undefined) return;
         const docTop = el.getBoundingClientRect().top + window.scrollY;
-        if (Math.abs(docTop - base) > 1) hide(el);
+        if (Math.abs(docTop - base) > 1) markHide(el);
       }
+    });
+  }
+
+  // 晚載入的廣告（增量檢查，僅掃描新插入的節點，用 visibility 隱藏不改變版面高度）
+  if (st) {
+    for (const el of st.findAds(true)) {
+      markHide(el);
     }
   }
 
-  // 晚載入的廣告（用 visibility 隱藏，不改變版面高度）
-  if (st) {
-    for (const el of st.findAds()) {
+  // 批次寫入隱藏樣式
+  if (st && toHide.length > 0) {
+    for (const el of toHide) {
       st.hidden.push({
         el,
         vis: el.style.getPropertyValue('visibility'),
@@ -306,7 +445,6 @@ export async function pageScrollTo(y: number, index: number, count: number): Pro
   }
 
   // 截圖前先隱藏進度提示
-  const overlay = document.getElementById('__fps_overlay');
   if (overlay) overlay.style.setProperty('visibility', 'hidden', 'important');
 
   // 等兩個 frame，確保畫面已重繪

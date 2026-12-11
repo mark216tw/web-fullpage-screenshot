@@ -5,7 +5,7 @@ import type { PrepareResult, ScrollResult } from './page-scripts';
 const MAX_CSS_HEIGHT = 30000; // 頁面高度上限，避免無限捲動頁面失控
 const MAX_CANVAS_DIM = 16384; // Chrome canvas 單邊上限
 const MAX_CANVAS_AREA = 100_000_000; // 面積上限，同時控制記憶體用量
-const MIN_CAPTURE_INTERVAL = 600; // captureVisibleTab 每秒最多約 2 次
+const MIN_CAPTURE_INTERVAL = 510; // captureVisibleTab 每秒最多 2 次，搭配重試機制縮短等待
 
 const MENU_ID = 'fullpage-capture';
 
@@ -18,10 +18,12 @@ class CaptureError extends Error {
 let current: { cancelled: boolean } | null = null;
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({
-    id: MENU_ID,
-    title: chrome.i18n.getMessage('menuCapture'),
-    contexts: ['page'],
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: MENU_ID,
+      title: chrome.i18n.getMessage('menuCapture'),
+      contexts: ['page'],
+    });
   });
 });
 
@@ -58,7 +60,7 @@ async function startCapture(tab: chrome.tabs.Tab): Promise<void> {
     });
   } finally {
     current = null;
-    if (tab.id !== undefined) void chrome.action.setBadgeText({ tabId: tab.id, text: '' });
+    if (tab.id !== undefined) void chrome.action.setBadgeText({ tabId: tab.id, text: '' }).catch(() => {});
   }
 }
 
@@ -122,11 +124,17 @@ async function capture(tab: chrome.tabs.Tab, job: { cancelled: boolean }): Promi
     throw new CaptureError('errRestricted');
   }
 
-  const restore = async () => {
+  const closeProgress = async () => {
     await chrome.scripting
       .executeScript({ target: { tabId }, func: pageCloseProgress })
       .catch(() => {});
+  };
+  const restorePage = async () => {
     await chrome.scripting.executeScript({ target: { tabId }, func: pageRestore }).catch(() => {});
+  };
+  const restore = async () => {
+    await closeProgress();
+    await restorePage();
   };
 
   try {
@@ -152,15 +160,15 @@ async function capture(tab: chrome.tabs.Tab, job: { cancelled: boolean }): Promi
       void setBadge(`${i + 1}/${unique.length}`);
       await ensureSameTab(tabId, windowId);
 
-      await showProgress(
-        chrome.i18n.getMessage('progressCapturing', [String(i + 1), String(unique.length)]),
-        i / unique.length,
-      );
-      // pageScrollTo 會在截圖前隱藏進度提示，避免被拍進去
+      const progressText = chrome.i18n.getMessage('progressCapturing', [
+        String(i + 1),
+        String(unique.length),
+      ]);
+      // pageScrollTo 會先更新進度文字，捲動完成後於截圖前隱藏進度提示，避免被拍進去
       const [res] = await chrome.scripting.executeScript({
         target: { tabId },
         func: pageScrollTo,
-        args: [unique[i], i, unique.length],
+        args: [unique[i], i, unique.length, progressText, i / unique.length],
       });
       const scroll = res?.result as ScrollResult | undefined;
       const actualY = scroll?.y ?? unique[i];
@@ -168,10 +176,7 @@ async function capture(tab: chrome.tabs.Tab, job: { cancelled: boolean }): Promi
       await ensureSameTab(tabId, windowId);
       const bitmap = await captureFrame(windowId, lastAt);
       // 截圖完成，立刻把進度提示顯示回來
-      void showProgress(
-        chrome.i18n.getMessage('progressCapturing', [String(i + 1), String(unique.length)]),
-        (i + 1) / unique.length,
-      );
+      void showProgress(progressText, (i + 1) / unique.length);
       const deviceScale = bitmap.width / viewportW; // 每個 CSS px 對應的實體像素
 
       if (!canvas || !ctx) {
@@ -206,8 +211,9 @@ async function capture(tab: chrome.tabs.Tab, job: { cancelled: boolean }): Promi
     }
 
     if (!canvas) throw new CaptureError('errCapture');
-    // 先還原頁面並移除進度提示（編碼階段不需要再顯示在頁面上）
-    await restore();
+    // 先還原頁面狀態，保留進度提示顯示「正在產生圖片…」，避免長圖編碼期間畫面無反應
+    await restorePage();
+    await showProgress(chrome.i18n.getMessage('progressEncoding'), 1);
 
     void setBadge('…');
     const blob = await canvas.convertToBlob({ type: 'image/png' });
@@ -223,6 +229,7 @@ async function capture(tab: chrome.tabs.Tab, job: { cancelled: boolean }): Promi
       scaled,
       truncated,
     });
+    await closeProgress();
     return id;
   } catch (e) {
     await restore();

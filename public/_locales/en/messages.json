@@ -31,5 +31,9 @@
   "toastCopyFailed": { "message": "Copy failed. Please use a save option instead." },
   "toastSaved": { "message": "Download started" },
   "toastWorking": { "message": "Working…" },
-  "toastFailed": { "message": "Operation failed" }
+  "toastFailed": { "message": "Operation failed" },
+  "badgeScaled": { "message": "Scaled" },
+  "badgeScaledTip": { "message": "Resolution was scaled down to fit browser canvas limits" },
+  "badgeTruncated": { "message": "Truncated" },
+  "badgeTruncatedTip": { "message": "Page exceeded the 30,000 px height limit; only the top portion was captured" }
 }

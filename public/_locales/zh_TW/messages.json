@@ -31,5 +31,9 @@
   "toastCopyFailed": { "message": "複製失敗，請改用儲存功能" },
   "toastSaved": { "message": "已開始下載" },
   "toastWorking": { "message": "處理中…" },
-  "toastFailed": { "message": "處理失敗" }
+  "toastFailed": { "message": "處理失敗" },
+  "badgeScaled": { "message": "已自動縮小" },
+  "badgeScaledTip": { "message": "因超出瀏覽器畫布上限，已等比降低解析度" },
+  "badgeTruncated": { "message": "已截斷" },
+  "badgeTruncatedTip": { "message": "頁面超過 30,000 px 高度上限，僅擷取前段內容" }
 }

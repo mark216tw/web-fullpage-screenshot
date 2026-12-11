@@ -204,6 +204,32 @@ button:disabled {
   font-variant-numeric: tabular-nums;
   color: #fff;
 }
+
+.meta {
+  gap: 6px;
+}
+
+.meta-dim {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.meta-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+  cursor: help;
+}
+
+.meta-badge.warn {
+  background: #f59e0b;
+  color: #1f2937;
+}
 .stage {
   flex: 1;
   overflow: auto;

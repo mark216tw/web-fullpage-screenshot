@@ -13,6 +13,9 @@ const toastEl = $<HTMLDivElement>('toast');
 const zoomLabel = $<HTMLSpanElement>('zoom-label');
 const quality = $<HTMLInputElement>('quality');
 const qualityOut = $<HTMLOutputElement>('quality-out');
+const metaDim = $<HTMLSpanElement>('meta-dim');
+const badgeScaled = $<HTMLSpanElement>('badge-scaled');
+const badgeTruncated = $<HTMLSpanElement>('badge-truncated');
 const saveBtn = $<HTMLButtonElement>('btn-save');
 const saveMenu = $<HTMLDivElement>('save-menu');
 const buttons = {
@@ -92,6 +95,38 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && menuOpen) {
     closeMenu();
     saveBtn.focus();
+    return;
+  }
+  if (!shot || buttons.copy.disabled) return;
+
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    const k = e.key.toLowerCase();
+    if (k === 'c' && !window.getSelection()?.toString()) {
+      e.preventDefault();
+      buttons.copy.click();
+    } else if (k === 's') {
+      e.preventDefault();
+      buttons.png.click();
+    }
+    return;
+  }
+
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const tag = (e.target as HTMLElement | null)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+  if (e.key === '+' || e.key === '=') {
+    e.preventDefault();
+    setZoom(zoom * 1.25);
+  } else if (e.key === '-' || e.key === '_') {
+    e.preventDefault();
+    setZoom(zoom / 1.25);
+  } else if (e.key === '0') {
+    e.preventDefault();
+    buttons.zoomAll.click();
+  } else if (e.key === '1') {
+    e.preventDefault();
+    buttons.zoom100.click();
   }
 });
 
@@ -213,6 +248,21 @@ function endDrag(e: PointerEvent) {
 stage.addEventListener('pointerup', endDrag);
 stage.addEventListener('pointercancel', endDrag);
 
+// 雙擊畫布在「顯示全部 → 符合寬度 → 100%」之間循環切換
+stage.addEventListener('dblclick', () => {
+  if (!shot) return;
+  if (fitMode === 'all') {
+    fitMode = 'width';
+    applyZoom();
+  } else if (fitMode === 'width') {
+    setZoom(1);
+  } else {
+    fitMode = 'all';
+    stage.scrollTo(0, 0);
+    applyZoom();
+  }
+});
+
 window.addEventListener('resize', () => {
   if (fitMode) applyZoom();
   updatePannable();
@@ -254,32 +304,38 @@ async function decode(): Promise<ImageBitmap> {
 async function toJpeg(q: number): Promise<Blob> {
   const bmp = await decode();
   const canvas = document.createElement('canvas');
-  canvas.width = bmp.width;
-  canvas.height = bmp.height;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(bmp, 0, 0);
-  bmp.close();
-  const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', q));
-  canvas.width = canvas.height = 0;
-  if (!blob) throw new Error('jpeg encode failed');
-  return blob;
+  try {
+    canvas.width = bmp.width;
+    canvas.height = bmp.height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bmp, 0, 0);
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', q));
+    if (!blob) throw new Error('jpeg encode failed');
+    return blob;
+  } finally {
+    bmp.close();
+    canvas.width = canvas.height = 0;
+  }
 }
 
 /** 轉成 WebP（保留透明區域）。 */
 async function toWebp(q: number): Promise<Blob> {
   const bmp = await decode();
   const canvas = document.createElement('canvas');
-  canvas.width = bmp.width;
-  canvas.height = bmp.height;
-  const ctx = canvas.getContext('2d')!;
-  ctx.drawImage(bmp, 0, 0);
-  bmp.close();
-  const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/webp', q));
-  canvas.width = canvas.height = 0;
-  if (!blob || blob.type !== 'image/webp') throw new Error('webp encode failed');
-  return blob;
+  try {
+    canvas.width = bmp.width;
+    canvas.height = bmp.height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(bmp, 0, 0);
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/webp', q));
+    if (!blob || blob.type !== 'image/webp') throw new Error('webp encode failed');
+    return blob;
+  } finally {
+    bmp.close();
+    canvas.width = canvas.height = 0;
+  }
 }
 
 async function run(label: HTMLButtonElement, fn: () => Promise<void>) {
@@ -326,8 +382,8 @@ buttons.webp.onclick = () =>
 
 buttons.pdf.onclick = () =>
   run(buttons.pdf, async () => {
-    // PDF 內嵌 JPEG（檔案較小）；固定使用較高品質
-    const jpeg = await toJpeg(0.92);
+    // PDF 內嵌 JPEG，套用工具列的品質設定
+    const jpeg = await toJpeg(Number(quality.value) / 100);
     const bytes = new Uint8Array(await jpeg.arrayBuffer());
     download(buildPdf(bytes, shot!.width, shot!.height), `${fileBase()}.pdf`);
   });
@@ -361,6 +417,11 @@ async function init() {
 
   statusEl.hidden = true;
   img.hidden = false;
+
+  metaDim.textContent = `${shot.width} × ${shot.height} px`;
+  metaDim.hidden = false;
+  badgeScaled.hidden = !shot.scaled;
+  badgeTruncated.hidden = !shot.truncated;
 
   Object.values(buttons).forEach((b) => (b.disabled = false));
   fitMode = 'all';
