@@ -47,7 +47,7 @@ body {
   gap: 8px 24px;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 16px;
+  padding: 8px 16px;
   background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 60%, #3b82f6 100%);
   color: #fff;
   border-bottom: 2px solid #f59e0b;
@@ -59,6 +59,11 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.toolbar-actions {
+  margin-inline-start: auto;
+  justify-content: flex-end;
 }
 
 button,
@@ -90,6 +95,12 @@ button:focus-visible,
   outline-offset: 2px;
 }
 
+.toolbar-link,
+.toolbar .group > button:not(.icon-btn) {
+  padding: 4px 10px;
+  font-size: 13px;
+}
+
 .toolbar-link {
   text-decoration: none;
 }
@@ -115,14 +126,14 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   padding: 0;
 }
 
 .icon-btn svg {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -214,6 +225,7 @@ button:disabled {
 }
 
 .meta {
+  margin-inline: auto;
   gap: 6px;
 }
 

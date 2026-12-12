@@ -30,7 +30,6 @@ const buttons = {
   zoomOut: $<HTMLButtonElement>('zoom-out'),
   zoomFit: $<HTMLButtonElement>('zoom-fit'),
   zoomAll: $<HTMLButtonElement>('zoom-all'),
-  zoom100: $<HTMLButtonElement>('zoom-100'),
 };
 
 // ---- i18n ----
@@ -67,6 +66,19 @@ function showError(key: string) {
   statusEl.classList.add('error');
   statusEl.hidden = false;
 }
+
+$<HTMLButtonElement>('btn-close').onclick = async () => {
+  try {
+    const tab = await chrome.tabs.getCurrent();
+    if (tab?.id !== undefined) {
+      await chrome.tabs.remove(tab.id);
+      return;
+    }
+  } catch (e) {
+    console.error(e);
+  }
+  showToast(t('toastClosePreviewFailed'), true);
+};
 
 // ---- 儲存選單 ----
 let menuOpen = false;
@@ -125,9 +137,6 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === '0') {
     e.preventDefault();
     buttons.zoomAll.click();
-  } else if (e.key === '1') {
-    e.preventDefault();
-    buttons.zoom100.click();
   }
 });
 
@@ -189,7 +198,6 @@ function zoomAt(clientX: number, clientY: number, factor: number) {
 
 buttons.zoomIn.onclick = () => setZoom(zoom * 1.25);
 buttons.zoomOut.onclick = () => setZoom(zoom / 1.25);
-buttons.zoom100.onclick = () => setZoom(1);
 buttons.zoomFit.onclick = () => {
   fitMode = 'width';
   applyZoom();
@@ -284,14 +292,12 @@ function endDrag(e: PointerEvent) {
 stage.addEventListener('pointerup', endDrag);
 stage.addEventListener('pointercancel', endDrag);
 
-// 雙擊畫布在「顯示全部 → 符合寬度 → 100%」之間循環切換
+// 雙擊畫布在「顯示全部」與「符合寬度」之間切換
 stage.addEventListener('dblclick', () => {
   if (!shot) return;
   if (fitMode === 'all') {
     fitMode = 'width';
     applyZoom();
-  } else if (fitMode === 'width') {
-    setZoom(1);
   } else {
     fitMode = 'all';
     stage.scrollTo(0, 0);
