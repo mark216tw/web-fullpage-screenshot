@@ -18,6 +18,7 @@ const badgeScaled = $<HTMLSpanElement>('badge-scaled');
 const badgeTruncated = $<HTMLSpanElement>('badge-truncated');
 const saveBtn = $<HTMLButtonElement>('btn-save');
 const saveMenu = $<HTMLDivElement>('save-menu');
+const fullscreenBtn = $<HTMLButtonElement>('btn-fullscreen');
 const buttons = {
   copy: $<HTMLButtonElement>('btn-copy'),
   save: saveBtn,
@@ -198,6 +199,41 @@ buttons.zoomAll.onclick = () => {
   stage.scrollTo(0, 0);
   applyZoom();
 };
+
+// ---- 全螢幕 ----
+const iconEnter = fullscreenBtn.querySelector<SVGElement>('.icon-enter')!;
+const iconExit = fullscreenBtn.querySelector<SVGElement>('.icon-exit')!;
+
+function isFullscreen(): boolean {
+  return document.fullscreenElement !== null;
+}
+
+function updateFullscreenButton() {
+  const active = isFullscreen();
+  fullscreenBtn.classList.toggle('active', active);
+  iconEnter.toggleAttribute('hidden', active);
+  iconExit.toggleAttribute('hidden', !active);
+  const label = t(active ? 'fullscreenExit' : 'fullscreenEnter');
+  fullscreenBtn.title = label;
+  fullscreenBtn.setAttribute('aria-label', label);
+}
+
+fullscreenBtn.onclick = async () => {
+  try {
+    if (isFullscreen()) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch (e) {
+    console.error(e);
+    showToast(t('toastFullscreenFailed'), true);
+  }
+};
+
+document.addEventListener('fullscreenchange', () => {
+  updateFullscreenButton();
+  requestAnimationFrame(() => fitMode && applyZoom());
+});
+
+updateFullscreenButton();
 
 // Ctrl/⌘ + 滾輪縮放；純滾輪維持捲動
 stage.addEventListener(
