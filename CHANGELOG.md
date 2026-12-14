@@ -2,6 +2,13 @@
 
 本專案遵循 [Semantic Versioning](https://semver.org/lang/zh-TW/)。
 
+## [1.5.0] - 2026-12-14
+
+### 變更
+
+- 專案改為純 JavaScript（ES Modules），移除 Vite 與 TypeScript 建置流程；可直接載入專案根目錄，不需建置或安裝依賴。
+- 擴充功能圖示改為取景框線稿。
+
 ## [1.4.0] - 2026-12-12
 
 ### 新增

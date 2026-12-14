@@ -1,18 +1,15 @@
 // 在目標文件的隔離環境執行，捲動、暫存樣式和還原皆由此處管理。
-// （型別宣告會在編譯時移除，可以自由使用。）
-
-import type { PageRequest, PageReply, PageSample, PrepareResult, Progress } from './capture-protocol';
 
 (() => {
-const scope = globalThis as typeof globalThis & { __fpsCaptureInstalled?: boolean };
+const scope = globalThis;
 if (scope.__fpsCaptureInstalled) return;
 scope.__fpsCaptureInstalled = true;
 
-let overlay: HTMLElement | undefined;
-let captureState: FpsState | undefined;
+let overlay;
+let captureState;
 const viewportElement = () => document.scrollingElement ?? document.documentElement;
 const pageHeight = () => viewportElement().scrollHeight;
-const pageSample = (): PageSample => ({
+const pageSample = () => ({
   viewportW: window.innerWidth,
   viewportH: window.innerHeight,
   clientW: viewportElement().clientWidth,
@@ -23,45 +20,30 @@ const pageSample = (): PageSample => ({
   y: window.scrollY,
 });
 
-interface FpsState {
-  x: number;
-  y: number;
-  sb: string;
-  sbPri: string;
-  /** 暫時以 visibility:hidden 隱藏的元素（每一段重新計算）。 */
-  hidden: { el: HTMLElement; vis: string; pri: string }[];
-  /** 以 display:none 收合的廣告（整個擷取期間維持隱藏）。 */
-  ads: { el: HTMLElement; display: string; pri: string }[];
-  adSet: WeakSet<Element>;
-  /** sticky 元素在 scrollY=0 時的文件座標。 */
-  sticky: Map<HTMLElement, number>;
-  /** 監聽擷取期間新插入的節點，供增量廣告檢查使用。 */
-  adObserver: MutationObserver | null;
-  pendingAdNodes: Set<Element>;
-  findAds: (incremental?: boolean) => HTMLElement[];
-  restore: () => void;
-}
-
 /** 量測頁面、移除廣告、觸發 lazy-load、記錄 sticky 元素基準位置。 */
-async function pagePrepare(maxHeight: number): Promise<PrepareResult | null> {
-  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+async function pagePrepare(maxHeight) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const root = document.documentElement;
-  const setProp = (el: HTMLElement, prop: string, val: string, pri: string) => {
+  const setProp = (el, prop, val, pri) => {
     if (val) el.style.setProperty(prop, val, pri);
     else el.style.removeProperty(prop);
   };
 
-  const state: FpsState = {
+  const state = {
     x: window.scrollX,
     y: window.scrollY,
     sb: root.style.getPropertyValue('scroll-behavior'),
     sbPri: root.style.getPropertyPriority('scroll-behavior'),
+    /** 暫時以 visibility:hidden 隱藏的元素（每一段重新計算）。 */
     hidden: [],
+    /** 以 display:none 收合的廣告（整個擷取期間維持隱藏）。 */
     ads: [],
-    adSet: new WeakSet<Element>(),
-    sticky: new Map<HTMLElement, number>(),
+    adSet: new WeakSet(),
+    /** sticky 元素在 scrollY=0 時的文件座標。 */
+    sticky: new Map(),
+    /** 監聽擷取期間新插入的節點，供增量廣告檢查使用。 */
     adObserver: null,
-    pendingAdNodes: new Set<Element>(),
+    pendingAdNodes: new Set(),
     findAds: () => [],
     restore: () => {},
   };
@@ -140,9 +122,9 @@ async function pagePrepare(maxHeight: number): Promise<PrepareResult | null> {
     'TEMPLATE',
   ]);
 
-  const hasAdToken = (el: Element): boolean => {
-    const cls = typeof (el as HTMLElement).className === 'string'
-      ? (el as HTMLElement).className
+  const hasAdToken = (el) => {
+    const cls = typeof el.className === 'string'
+      ? el.className
       : (el.getAttribute('class') ?? '');
     if (!el.id && !cls) return false;
     const tokens = `${el.id} ${cls}`.toLowerCase().split(/[\s\-_:.]+/);
@@ -150,8 +132,8 @@ async function pagePrepare(maxHeight: number): Promise<PrepareResult | null> {
   };
 
   state.findAds = (incremental = false) => {
-    const explicit = new Set<HTMLElement>();
-    const heuristic = new Set<HTMLElement>();
+    const explicit = new Set();
+    const heuristic = new Set();
 
     if (incremental) {
       if (state.pendingAdNodes.size === 0) return [];
@@ -161,30 +143,30 @@ async function pagePrepare(maxHeight: number): Promise<PrepareResult | null> {
         if (!node.isConnected) continue;
         try {
           if (node instanceof HTMLElement && node.matches(AD_SELECTORS)) explicit.add(node);
-          node.querySelectorAll<HTMLElement>(AD_SELECTORS).forEach((e) => explicit.add(e));
+          node.querySelectorAll(AD_SELECTORS).forEach((e) => explicit.add(e));
         } catch {
           /* selector 不支援時略過 */
         }
         if (node instanceof HTMLElement && hasAdToken(node)) heuristic.add(node);
-        node.querySelectorAll<HTMLElement>('[id],[class]').forEach((el) => {
+        node.querySelectorAll('[id],[class]').forEach((el) => {
           if (hasAdToken(el)) heuristic.add(el);
         });
       }
     } else {
       state.pendingAdNodes.clear();
       try {
-        document.querySelectorAll<HTMLElement>(AD_SELECTORS).forEach((e) => explicit.add(e));
+        document.querySelectorAll(AD_SELECTORS).forEach((e) => explicit.add(e));
       } catch {
         /* selector 不支援時略過 */
       }
-      document.querySelectorAll<HTMLElement>('[id],[class]').forEach((el) => {
+      document.querySelectorAll('[id],[class]').forEach((el) => {
         if (hasAdToken(el)) heuristic.add(el);
       });
     }
 
     const vh = window.innerHeight;
-    const out: HTMLElement[] = [];
-    const check = (el: HTMLElement, isHeuristic: boolean) => {
+    const out = [];
+    const check = (el, isHeuristic) => {
       if (el === document.body || el === root || el === overlay) return;
       if (state.adSet.has(el)) return;
       // 已被隱藏的祖先涵蓋
@@ -262,13 +244,13 @@ async function pagePrepare(maxHeight: number): Promise<PrepareResult | null> {
     const skipTags = new Set(['SVG', 'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE', 'BR', 'WBR']);
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, {
       acceptNode(node) {
-        const el = node as Element;
+        const el = node;
         if (el === overlay || skipTags.has(el.tagName)) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       },
     });
     for (let cur = walker.nextNode(); cur; cur = walker.nextNode()) {
-      const el = cur as HTMLElement;
+      const el = cur;
       if (getComputedStyle(el).position === 'sticky') {
         state.sticky.set(el, el.getBoundingClientRect().top + window.scrollY);
       }
@@ -303,12 +285,8 @@ async function pagePrepare(maxHeight: number): Promise<PrepareResult | null> {
  * - sticky 元素：目前位置與原始位置不同（正被黏住）時隱藏。
  * - 逐段擷取期間持續隱藏進度提示，避免閃爍或被拍進截圖。
  */
-async function pageScrollTo(
-  y: number,
-  index: number,
-  count: number,
-): Promise<PageSample | null> {
-  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+async function pageScrollTo(y, index, count) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const st = captureState;
   if (!st) return null;
   const isFirst = index === 0;
@@ -325,22 +303,22 @@ async function pageScrollTo(
   st.hidden = [];
 
   const skipTags = new Set(['SVG', 'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE', 'BR', 'WBR']);
-  const walkElements = (cb: (el: HTMLElement) => void) => {
+  const walkElements = (cb) => {
     if (!body) return;
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_ELEMENT, {
       acceptNode(node) {
-        const el = node as Element;
+        const el = node;
       if (el === overlay || skipTags.has(el.tagName)) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       },
     });
     for (let cur = walker.nextNode(); cur; cur = walker.nextNode()) {
-      cb(cur as HTMLElement);
+      cb(cur);
     }
   };
 
   // 捲動前：記錄目前為 fixed 的元素在視窗中的位置（純讀取）
-  const before = new Map<HTMLElement, number>();
+  const before = new Map();
   const prevY = window.scrollY;
   if (body && count > 1) {
     walkElements((el) => {
@@ -356,9 +334,9 @@ async function pageScrollTo(
   const delta = window.scrollY - prevY;
 
   // 讀寫分離：先收集所有要隱藏的元素，最後再批次寫入 style，避免 layout thrashing
-  const toHide: HTMLElement[] = [];
-  const toHideSet = new Set<HTMLElement>();
-  const markHide = (el: HTMLElement) => {
+  const toHide = [];
+  const toHideSet = new Set();
+  const markHide = (el) => {
     if (!toHideSet.has(el)) {
       toHideSet.add(el);
       toHide.push(el);
@@ -411,21 +389,21 @@ async function pageScrollTo(
 
   // 背景分頁會暫停 requestAnimationFrame，不能阻止擷取中止與復原。
   await Promise.race([
-    new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))).then(() => sleep(120)),
+    new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))).then(() => sleep(120)),
     sleep(300),
   ]);
   return captureState === st ? pageSample() : null;
 }
 
 /** 還原頁面狀態（不含進度提示）。 */
-function pageRestore(): void {
+function pageRestore() {
   const st = captureState;
   captureState = undefined;
   st?.restore();
 }
 
 /** 在頁面右下角顯示/更新進度提示（動畫 + 進度條）。ratio 為 0~1。 */
-function pageProgress({ text, ratio, hint: nextStep }: Progress): void {
+function pageProgress({ text, ratio, hint: nextStep }) {
   let host = overlay;
   if (!host) {
     host = document.createElement('div');
@@ -484,13 +462,13 @@ function pageProgress({ text, ratio, hint: nextStep }: Progress): void {
   host.style.setProperty('visibility', 'visible', 'important');
 }
 
-let closeActive: (() => void) | undefined;
+let closeActive;
 
 chrome.runtime.onConnect.addListener((port) => {
   if (!port.name.startsWith('fps-capture:') || port.sender?.id !== chrome.runtime.id) return;
   closeActive?.();
   let closed = false;
-  let timer: number;
+  let timer;
   let inFlight = false;
   const onVisibility = () => { if (document.hidden) close(); };
   const close = () => {
@@ -508,11 +486,11 @@ chrome.runtime.onConnect.addListener((port) => {
       port.disconnect();
     }
   };
-  const renew = (ms: number) => {
+  const renew = (ms) => {
     window.clearTimeout(timer);
     timer = window.setTimeout(close, ms);
   };
-  const run = async (request: PageRequest): Promise<PageReply> => {
+  const run = async (request) => {
     switch (request.command) {
       case 'prepare': {
         if (captureState) return { ok: false };
@@ -543,12 +521,12 @@ chrome.runtime.onConnect.addListener((port) => {
   window.addEventListener('pagehide', close);
   if (document.hidden) return close();
   renew(15_000);
-  port.onMessage.addListener(async (request: PageRequest) => {
+  port.onMessage.addListener(async (request) => {
     if (closed || inFlight) return;
     inFlight = true;
     // 預捲需要較長時間；其他步驟若不再收到指令，頁面也會自行復原。
     renew(request.command === 'prepare' ? 30_000 : 15_000);
-    let reply: PageReply;
+    let reply;
     try {
       reply = await run(request);
     } catch (error) {

@@ -1,59 +1,56 @@
-import './preview.css';
-import { deleteShots, getShot, listShots } from '../lib/db';
-import type { ShotRecord } from '../lib/db';
-import { buildPdf } from '../lib/pdf';
+import { deleteShots, getShot, listShots } from '../lib/db.js';
+import { buildPdf } from '../lib/pdf.js';
 
-const t = (key: string, subs?: string | string[]) => chrome.i18n.getMessage(key, subs) || key;
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const t = (key, subs) => chrome.i18n.getMessage(key, subs) || key;
+const $ = (id) => document.getElementById(id);
 
-const img = $<HTMLImageElement>('shot');
-const statusEl = $<HTMLParagraphElement>('status');
-const stage = $<HTMLElement>('stage');
-const toastEl = $<HTMLDivElement>('toast');
-const zoomLabel = $<HTMLSpanElement>('zoom-label');
-const quality = $<HTMLInputElement>('quality');
-const qualityOut = $<HTMLOutputElement>('quality-out');
-const metaDim = $<HTMLSpanElement>('meta-dim');
-const badgeScaled = $<HTMLSpanElement>('badge-scaled');
-const badgeTruncated = $<HTMLSpanElement>('badge-truncated');
-const saveBtn = $<HTMLButtonElement>('btn-save');
-const saveMenu = $<HTMLDivElement>('save-menu');
-const fullscreenBtn = $<HTMLButtonElement>('btn-fullscreen');
+const img = $('shot');
+const statusEl = $('status');
+const stage = $('stage');
+const toastEl = $('toast');
+const zoomLabel = $('zoom-label');
+const quality = $('quality');
+const qualityOut = $('quality-out');
+const metaDim = $('meta-dim');
+const badgeScaled = $('badge-scaled');
+const badgeTruncated = $('badge-truncated');
+const saveBtn = $('btn-save');
+const saveMenu = $('save-menu');
+const fullscreenBtn = $('btn-fullscreen');
 const buttons = {
-  copy: $<HTMLButtonElement>('btn-copy'),
+  copy: $('btn-copy'),
   save: saveBtn,
-  png: $<HTMLButtonElement>('btn-png'),
-  jpeg: $<HTMLButtonElement>('btn-jpeg'),
-  webp: $<HTMLButtonElement>('btn-webp'),
-  pdf: $<HTMLButtonElement>('btn-pdf'),
-  zoomIn: $<HTMLButtonElement>('zoom-in'),
-  zoomOut: $<HTMLButtonElement>('zoom-out'),
-  zoomFit: $<HTMLButtonElement>('zoom-fit'),
-  zoomAll: $<HTMLButtonElement>('zoom-all'),
+  png: $('btn-png'),
+  jpeg: $('btn-jpeg'),
+  webp: $('btn-webp'),
+  pdf: $('btn-pdf'),
+  zoomIn: $('zoom-in'),
+  zoomOut: $('zoom-out'),
+  zoomFit: $('zoom-fit'),
+  zoomAll: $('zoom-all'),
 };
 
 // ---- i18n ----
 document.documentElement.lang = chrome.i18n.getUILanguage();
 document.title = t('pvTitle');
-document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => {
-  el.textContent = t(el.dataset.i18n!);
+document.querySelectorAll('[data-i18n]').forEach((el) => {
+  el.textContent = t(el.dataset.i18n);
 });
-document.querySelectorAll<HTMLElement>('[data-i18n-title]').forEach((el) => {
-  const label = t(el.dataset.i18nTitle!);
+document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+  const label = t(el.dataset.i18nTitle);
   el.title = label;
   el.setAttribute('aria-label', label);
 });
 
 // ---- 狀態 ----
-let shot: ShotRecord | null = null;
+let shot = null;
 let objectUrl = '';
 let zoom = 1; // 以「截圖像素」為基準的顯示倍率
-type FitMode = 'all' | 'width' | null;
-let fitMode: FitMode = 'all'; // 預設顯示整張截圖
+let fitMode = 'all'; // 預設顯示整張截圖
 const MIN_ZOOM = 0.005;
 let toastTimer = 0;
 
-function showToast(msg: string, isError = false, ms = 2500) {
+function showToast(msg, isError = false, ms = 2500) {
   toastEl.textContent = msg;
   toastEl.classList.toggle('error', isError);
   toastEl.hidden = false;
@@ -61,13 +58,13 @@ function showToast(msg: string, isError = false, ms = 2500) {
   if (ms > 0) toastTimer = window.setTimeout(() => (toastEl.hidden = true), ms);
 }
 
-function showError(key: string) {
+function showError(key) {
   statusEl.textContent = t(key);
   statusEl.classList.add('error');
   statusEl.hidden = false;
 }
 
-$<HTMLButtonElement>('btn-close').onclick = async () => {
+$('btn-close').onclick = async () => {
   try {
     const tab = await chrome.tabs.getCurrent();
     if (tab?.id !== undefined) {
@@ -83,7 +80,7 @@ $<HTMLButtonElement>('btn-close').onclick = async () => {
 // ---- 儲存選單 ----
 let menuOpen = false;
 
-function setMenuOpen(open: boolean) {
+function setMenuOpen(open) {
   if (menuOpen === open) return;
   menuOpen = open;
   saveMenu.hidden = !open;
@@ -99,10 +96,10 @@ saveBtn.onclick = (e) => {
   setMenuOpen(!menuOpen);
 };
 saveMenu.addEventListener('click', (e) => {
-  if ((e.target as HTMLElement).closest('button')) closeMenu();
+  if (e.target.closest('button')) closeMenu();
 });
 document.addEventListener('click', (e) => {
-  if (menuOpen && !(e.target as HTMLElement).closest('.menu-wrap')) closeMenu();
+  if (menuOpen && !e.target.closest('.menu-wrap')) closeMenu();
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && menuOpen) {
@@ -125,7 +122,7 @@ document.addEventListener('keydown', (e) => {
   }
 
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  const tag = (e.target as HTMLElement | null)?.tagName;
+  const tag = e.target?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
   if (e.key === '+' || e.key === '=') {
@@ -141,7 +138,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---- 縮放 ----
-function fitZoom(mode: 'all' | 'width'): number {
+function fitZoom(mode) {
   if (!shot) return 1;
   const cs = getComputedStyle(stage);
   const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
@@ -171,14 +168,14 @@ function applyZoom() {
   requestAnimationFrame(updatePannable);
 }
 
-function setZoom(z: number) {
+function setZoom(z) {
   fitMode = null;
   zoom = Math.min(4, Math.max(MIN_ZOOM, z));
   applyZoom();
 }
 
 /** 以游標位置為錨點縮放（用於 Ctrl/⌘ + 滾輪）。 */
-function zoomAt(clientX: number, clientY: number, factor: number) {
+function zoomAt(clientX, clientY, factor) {
   if (!shot) return;
   const old = zoom;
   const next = Math.min(4, Math.max(MIN_ZOOM, old * factor));
@@ -209,10 +206,10 @@ buttons.zoomAll.onclick = () => {
 };
 
 // ---- 全螢幕 ----
-const iconEnter = fullscreenBtn.querySelector<SVGElement>('.icon-enter')!;
-const iconExit = fullscreenBtn.querySelector<SVGElement>('.icon-exit')!;
+const iconEnter = fullscreenBtn.querySelector('.icon-enter');
+const iconExit = fullscreenBtn.querySelector('.icon-exit');
 
-function isFullscreen(): boolean {
+function isFullscreen() {
   return document.fullscreenElement !== null;
 }
 
@@ -266,7 +263,7 @@ function updatePannable() {
   return pannable;
 }
 
-let drag: { id: number; x: number; y: number; left: number; top: number } | null = null;
+let drag = null;
 
 stage.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || !stage.classList.contains('pannable')) return;
@@ -282,7 +279,7 @@ stage.addEventListener('pointermove', (e) => {
   stage.scrollTop = drag.top - (e.clientY - drag.y);
 });
 
-function endDrag(e: PointerEvent) {
+function endDrag(e) {
   if (!drag || e.pointerId !== drag.id) return;
   drag = null;
   stage.classList.remove('dragging');
@@ -311,9 +308,9 @@ window.addEventListener('resize', () => {
 });
 
 // ---- 檔名 ----
-function fileBase(): string {
+function fileBase() {
   const d = new Date();
-  const p = (n: number) => String(n).padStart(2, '0');
+  const p = (n) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
   const title = (shot?.title ?? '')
     // eslint-disable-next-line no-control-regex
@@ -326,7 +323,7 @@ function fileBase(): string {
 }
 
 // ---- 輸出 ----
-function download(blob: Blob, name: string) {
+function download(blob, name) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -338,22 +335,22 @@ function download(blob: Blob, name: string) {
   showToast(t('toastSaved'));
 }
 
-async function decode(): Promise<ImageBitmap> {
-  return createImageBitmap(shot!.blob);
+async function decode() {
+  return createImageBitmap(shot.blob);
 }
 
 /** 轉成 JPEG（透明區域以白色墊底）。 */
-async function toJpeg(q: number): Promise<Blob> {
+async function toJpeg(q) {
   const bmp = await decode();
   const canvas = document.createElement('canvas');
   try {
     canvas.width = bmp.width;
     canvas.height = bmp.height;
-    const ctx = canvas.getContext('2d')!;
+    const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(bmp, 0, 0);
-    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', q));
+    const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', q));
     if (!blob) throw new Error('jpeg encode failed');
     return blob;
   } finally {
@@ -363,15 +360,15 @@ async function toJpeg(q: number): Promise<Blob> {
 }
 
 /** 轉成 WebP（保留透明區域）。 */
-async function toWebp(q: number): Promise<Blob> {
+async function toWebp(q) {
   const bmp = await decode();
   const canvas = document.createElement('canvas');
   try {
     canvas.width = bmp.width;
     canvas.height = bmp.height;
-    const ctx = canvas.getContext('2d')!;
+    const ctx = canvas.getContext('2d');
     ctx.drawImage(bmp, 0, 0);
-    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/webp', q));
+    const blob = await new Promise((r) => canvas.toBlob(r, 'image/webp', q));
     if (!blob || blob.type !== 'image/webp') throw new Error('webp encode failed');
     return blob;
   } finally {
@@ -380,7 +377,7 @@ async function toWebp(q: number): Promise<Blob> {
   }
 }
 
-async function run(label: HTMLButtonElement, fn: () => Promise<void>) {
+async function run(label, fn) {
   closeMenu();
   const all = Object.values(buttons);
   all.forEach((b) => (b.disabled = true));
@@ -399,7 +396,7 @@ async function run(label: HTMLButtonElement, fn: () => Promise<void>) {
 buttons.copy.onclick = () =>
   run(buttons.copy, async () => {
     try {
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': shot!.blob })]);
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': shot.blob })]);
       showToast(t('toastCopied'));
     } catch (e) {
       console.error(e);
@@ -408,7 +405,7 @@ buttons.copy.onclick = () =>
   });
 
 buttons.png.onclick = () =>
-  run(buttons.png, async () => download(shot!.blob, `${fileBase()}.png`));
+  run(buttons.png, async () => download(shot.blob, `${fileBase()}.png`));
 
 buttons.jpeg.onclick = () =>
   run(buttons.jpeg, async () => {
@@ -427,17 +424,17 @@ buttons.pdf.onclick = () =>
     // PDF 內嵌 JPEG，套用工具列的品質設定
     const jpeg = await toJpeg(Number(quality.value) / 100);
     const bytes = new Uint8Array(await jpeg.arrayBuffer());
-    download(buildPdf(bytes, shot!.width, shot!.height), `${fileBase()}.pdf`);
+    download(buildPdf(bytes, shot.width, shot.height), `${fileBase()}.pdf`);
   });
 
 quality.oninput = () => (qualityOut.textContent = quality.value);
 
 // ---- 最近截圖 ----
 async function initHistory() {
-  const list = $<HTMLUListElement>('history-list');
-  const message = $<HTMLParagraphElement>('history-status');
-  const clear = $<HTMLButtonElement>('history-clear');
-  const heading = $<HTMLHeadingElement>('history-title');
+  const list = $('history-list');
+  const message = $('history-status');
+  const clear = $('history-clear');
+  const heading = $('history-title');
   const date = new Intl.DateTimeFormat(document.documentElement.lang, {
     dateStyle: 'medium', timeStyle: 'short',
   });
@@ -472,7 +469,7 @@ async function initHistory() {
     }
   }
 
-  async function removeShots(id?: string) {
+  async function removeShots(id) {
     const controls = [clear, ...list.querySelectorAll('button')];
     controls.forEach((button) => (button.disabled = true));
     try {
@@ -498,7 +495,7 @@ async function initHistory() {
   }
 }
 
-async function showCaptureError(key: string, viewport: boolean) {
+async function showCaptureError(key, viewport) {
   showError(key);
   if (!['errTabChanged', 'errPageChanged', 'errCapture', 'errCaptureUnstable'].includes(key)) return;
   const previewTab = await chrome.tabs.getCurrent().catch(() => undefined);
@@ -506,7 +503,7 @@ async function showCaptureError(key: string, viewport: boolean) {
   if (sourceId === undefined) return;
 
   const hint = $('retry-hint');
-  const back = $<HTMLButtonElement>('back-to-source');
+  const back = $('back-to-source');
   hint.textContent = t(viewport ? 'retryViewportHint' : 'retryFullHint');
   hint.hidden = false;
   back.hidden = false;

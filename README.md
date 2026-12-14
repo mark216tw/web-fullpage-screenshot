@@ -28,7 +28,7 @@
 ## 系統需求
 
 - Google Chrome 109 或更新版本（或其他支援 Manifest V3 的 Chromium 瀏覽器）。
-- Node.js 20+ 與 npm（僅開發與建置時需要）。
+- Node.js 20+（僅重新產生圖示或執行測試時需要，載入擴充功能不需要）。
 
 ## 安裝方式
 
@@ -40,16 +40,14 @@
 4. 開啟右上角的「開發人員模式」。
 5. 點選「載入未封裝項目」，選擇解壓縮後的資料夾（內含 `manifest.json`）。
 
-### 方式二：從原始碼建置
+### 方式二：直接從原始碼載入
 
 ```bash
 git clone https://github.com/mark216tw/web-fullpage-screenshot.git
 cd web-fullpage-screenshot
-npm install
-npm run build
 ```
 
-建置產物位於 `dist/`，依上述步驟 3–5 載入 `dist/` 資料夾即可。
+本專案為純 JavaScript，無需安裝依賴或建置。直接依上述步驟 3–5 載入專案根目錄（內含 `manifest.json`）即可。
 
 ## 使用方式
 
@@ -85,33 +83,34 @@ npm run build
 - `chrome.tabs.captureVisibleTab` 分段截圖，使用 `OffscreenCanvas` 拼接；若尺寸、捲動位置或像素覆蓋檢查未通過，會提示重試，不儲存有缺口的結果。
 - 擷取結果以 `IndexedDB` 暫存（僅保留最近 5 筆），供預覽頁讀取。
 - PDF 由內建的最小化產生器直接組裝，無第三方相依套件。
-- 以 **Vite + TypeScript** 建置。
+- 以原生 **JavaScript（ES Modules）** 撰寫，無建置流程；擴充功能直接載入原始碼。
 
 ### 專案結構
 
 ```text
 .
-├─ public/                  # manifest、圖示、i18n 訊息（建置時複製到 dist）
+├─ manifest.json            # 擴充功能資訊（專案根目錄即擴充功能根目錄）
+├─ icons/                   # 擴充功能圖示
+├─ _locales/                # 繁中與英文 i18n 訊息
 ├─ scripts/make-icons.mjs   # 產生擴充功能圖示
 ├─ src/
 │  ├─ background/           # Service Worker 與注入頁面的腳本
 │  ├─ lib/                  # IndexedDB 存取、PDF 產生器
 │  └─ preview/              # 預覽頁 UI 與邏輯
 ├─ preview.html
-└─ vite.config.ts
+└─ tests/                   # 拼接回歸測試與測試頁面
 ```
 
 ## 開發
 
+本專案不需建置；修改檔案後，在 `chrome://extensions` 按「重新載入」即可。
+
 ```bash
-npm install
-npm run dev        # 監看模式建置
-npm run build      # 型別檢查 + 正式建置
-npm run typecheck  # 僅型別檢查
-npm run icons      # 重新產生圖示
+npm run icons      # 重新產生圖示（需要 Node.js）
+npm test           # 執行拼接回歸測試（需要 Node.js）
 ```
 
-拼接回歸測試（Node.js 22.18+）：`node --test tests/coverage.test.mjs`。瀏覽器測試可啟動 `npx vite`，在載入 `dist/` 的瀏覽器開啟 `/tests/fixtures/capture.html`：
+瀏覽器測試：直接載入專案根目錄，再以任何靜態檔案伺服器（例如 `npx serve .` 或 `python -m http.server`）開啟 `/tests/fixtures/capture.html`：
 
 - 正常擷取：確認色帶接續且沒有透明空白，固定頂欄只出現一次；可另用非整數縮放重試。
 - 進度提示：確認頁面右下角的提示在逐段擷取期間持續隱藏、沒有閃爍，工具列圖示上的段數仍會更新，且成品中沒有提示。

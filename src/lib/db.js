@@ -1,26 +1,10 @@
 // 以 IndexedDB 在 service worker 與預覽頁之間傳遞截圖（Blob 無法透過訊息傳遞）。
-export type CaptureMode = 'full' | 'viewport';
-
-export interface ShotRecord {
-  id: string;
-  blob: Blob; // PNG
-  width: number;
-  height: number;
-  title: string;
-  url: string;
-  createdAt: number;
-  scaled: boolean; // 因瀏覽器限制而縮小解析度
-  truncated: boolean; // 頁面超過高度上限
-  mode?: CaptureMode; // 舊紀錄皆為整頁截圖
-}
-
-export type ShotSummary = Pick<ShotRecord, 'id' | 'title' | 'createdAt' | 'width' | 'height' | 'mode'>;
 
 const DB_NAME = 'fullpage-screenshot';
 const STORE = 'shots';
 const KEEP_LATEST = 5;
 
-function openDb(): Promise<IDBDatabase> {
+function openDb() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = () => {
@@ -32,7 +16,7 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-function done(tx: IDBTransaction): Promise<void> {
+function done(tx) {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
@@ -40,7 +24,7 @@ function done(tx: IDBTransaction): Promise<void> {
   });
 }
 
-export async function saveShot(rec: ShotRecord): Promise<void> {
+export async function saveShot(rec) {
   const db = await openDb();
   try {
     const tx = db.transaction(STORE, 'readwrite');
@@ -63,28 +47,28 @@ export async function saveShot(rec: ShotRecord): Promise<void> {
   }
 }
 
-export async function getShot(id: string): Promise<ShotRecord | undefined> {
+export async function getShot(id) {
   const db = await openDb();
   try {
     const tx = db.transaction(STORE, 'readonly');
     const req = tx.objectStore(STORE).get(id);
     await done(tx);
-    return req.result as ShotRecord | undefined;
+    return req.result;
   } finally {
     db.close();
   }
 }
 
-export async function listShots(): Promise<ShotSummary[]> {
+export async function listShots() {
   const db = await openDb();
   try {
     const tx = db.transaction(STORE, 'readonly');
     const req = tx.objectStore(STORE).index('createdAt').openCursor(null, 'prev');
-    const shots: ShotSummary[] = [];
+    const shots = [];
     req.onsuccess = () => {
       const cursor = req.result;
       if (!cursor) return;
-      const { id, title, createdAt, width, height, mode } = cursor.value as ShotRecord;
+      const { id, title, createdAt, width, height, mode } = cursor.value;
       shots.push({ id, title, createdAt, width, height, mode });
       cursor.continue();
     };
@@ -95,7 +79,7 @@ export async function listShots(): Promise<ShotSummary[]> {
   }
 }
 
-export async function deleteShots(id?: string): Promise<void> {
+export async function deleteShots(id) {
   const db = await openDb();
   try {
     const tx = db.transaction(STORE, 'readwrite');

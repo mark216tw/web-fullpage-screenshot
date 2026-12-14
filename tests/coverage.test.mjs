@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { covers, frameRows, sameGeometry, scrollPositions } from '../src/background/coverage.ts';
+import { covers, frameRows, sameGeometry, scrollPositions } from '../src/background/coverage.js';
 
 test('single viewport, overlapping tail and fractional DPR cover all output rows', () => {
   assert.deepEqual(scrollPositions(720, 720), [0]);

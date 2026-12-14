@@ -1,4 +1,4 @@
-// 以純 Node 產生簡單的 PNG 圖示（藍底圓角方塊 + 白色線稿相機）
+// 以純 Node 產生簡單的 PNG 圖示（藍底圓角方塊 + 白色線稿取景框）
 import { deflateSync, crc32 } from 'node:zlib';
 import { writeFileSync, mkdirSync } from 'node:fs';
 
@@ -37,62 +37,44 @@ function inRoundRect(x, y, x0, y0, x1, y1, r) {
   return (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
 }
 
-// ---- 線稿輔助：以距離場判斷描邊 ----
-const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+// ---- 取景框線稿：由參考圖像素座標（136x140）正規化為 0..1 的矩形集合 ----
+const VIEW_W = 136;
+const VIEW_H = 140;
+const GLYPH_SCALE = 0.78; // 取景框整體縮放（1 = 參考圖原尺寸）
+const glyphRects = [
+  [9, 12, 38, 27], // 上緣左段
+  [48, 12, 71, 27], // 上緣中段
+  [81, 12, 110, 27], // 上緣右段
+  [8, 27, 22, 42], // 左邊上段
+  [8, 52, 22, 75], // 左邊中段
+  [8, 86, 22, 99], // 左邊下段
+  [96, 27, 111, 42], // 右邊上段
+  [96, 52, 111, 75], // 右邊中段
+  [96, 86, 111, 99], // 右邊下段
+  [9, 100, 38, 115], // 下緣左段
+  [48, 100, 71, 115], // 下緣中段
+  [81, 100, 125, 115], // 下緣右段（較長）
+  [96, 115, 111, 130], // 右下短垂
+].map(([x0, y0, x1, y1]) => {
+  const c = 0.5;
+  const sx = (n) => c + (n - c) * GLYPH_SCALE;
+  return [sx(x0 / VIEW_W), sx(y0 / VIEW_H), sx(x1 / VIEW_W), sx(y1 / VIEW_H)];
+});
 
-// 點到線段距離
-function segDist(px, py, ax, ay, bx, by) {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const l2 = dx * dx + dy * dy;
-  const t = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+// 判斷點是否落在取景框筆畫內
+function inGlyph(u, v) {
+  for (const [x0, y0, x1, y1] of glyphRects) {
+    if (u >= x0 && u <= x1 && v >= y0 && v <= y1) return true;
+  }
+  return false;
 }
 
-// 點到圓環（描邊）距離
-const ringDist = (px, py, cx, cy, r) => Math.abs(Math.hypot(px - cx, py - cy) - r);
-
-// 圓角矩形邊界的距離
-function roundRectDist(px, py, x0, y0, x1, y1, r) {
-  const cx = (x0 + x1) / 2;
-  const cy = (y0 + y1) / 2;
-  const qx = Math.abs(px - cx) - ((x1 - x0) / 2 - r);
-  const qy = Math.abs(py - cy) - ((y1 - y0) / 2 - r);
-  const outside = Math.hypot(Math.max(qx, 0), Math.max(qy, 0));
-  const inside = Math.min(Math.max(qx, qy), 0);
-  return Math.abs(outside + inside - r);
-}
-
-// 相機線稿：機身外框、取景窗凸起、鏡頭雙環、閃光燈刻線
-function cameraDist(u, v) {
-  return Math.min(
-    roundRectDist(u, v, 0.15, 0.32, 0.85, 0.8, 0.07), // 機身
-    ringDist(u, v, 0.5, 0.57, 0.16), // 鏡頭外環
-    ringDist(u, v, 0.5, 0.57, 0.085), // 鏡頭內環
-    segDist(u, v, 0.38, 0.32, 0.42, 0.24), // 觀景窗左斜邊
-    segDist(u, v, 0.42, 0.24, 0.58, 0.24), // 觀景窗上緣
-    segDist(u, v, 0.58, 0.24, 0.62, 0.32), // 觀景窗右斜邊
-    segDist(u, v, 0.23, 0.4, 0.32, 0.4), // 閃光燈刻線
-  );
-}
-
-// 在 0..1 座標系回傳顏色 [r,g,b,a]（藍色圓角底 + 白色線稿相機）
+// 在 0..1 座標系回傳顏色 [r,g,b,a]（藍色圓角底 + 白色線稿取景框）
 function shade(u, v) {
   if (!inRoundRect(u, v, 0, 0, 1, 1, 0.22)) return [0, 0, 0, 0];
   const base = [28 + 26 * v, 64 + 44 * v, 172 - 6 * v, 255];
-
-  const HALF = 0.026; // 描邊半寬
-  const FEATHER = 0.012; // 邊緣羽化
-  const cov = clamp01((HALF + FEATHER - cameraDist(u, v)) / FEATHER);
-  if (cov <= 0) return base;
-
-  const stroke = [248, 250, 252];
-  return [
-    Math.round(base[0] * (1 - cov) + stroke[0] * cov),
-    Math.round(base[1] * (1 - cov) + stroke[1] * cov),
-    Math.round(base[2] * (1 - cov) + stroke[2] * cov),
-    255,
-  ];
+  if (!inGlyph(u, v)) return base;
+  return [248, 250, 252, 255];
 }
 
 function render(size) {
@@ -119,8 +101,8 @@ function render(size) {
   return buf;
 }
 
-mkdirSync('public/icons', { recursive: true });
+mkdirSync('icons', { recursive: true });
 for (const s of [16, 32, 48, 128]) {
-  writeFileSync(`public/icons/icon${s}.png`, encodePng(s, render(s)));
+  writeFileSync(`icons/icon${s}.png`, encodePng(s, render(s)));
   console.log('icon' + s + '.png');
 }

@@ -4,22 +4,22 @@
 const PX_TO_PT = 0.75; // 96 dpi -> 72 pt
 const MAX_PAGE_PT = 14400; // PDF 規格建議的頁面邊長上限（200 英吋）
 
-export function buildPdf(jpeg: Uint8Array, widthPx: number, heightPx: number): Blob {
+export function buildPdf(jpeg, widthPx, heightPx) {
   const k = Math.min(PX_TO_PT, MAX_PAGE_PT / Math.max(widthPx, heightPx));
   const pw = (widthPx * k).toFixed(2);
   const ph = (heightPx * k).toFixed(2);
 
   const enc = new TextEncoder();
-  const parts: Uint8Array[] = [];
-  const offsets: number[] = [];
+  const parts = [];
+  const offsets = [];
   let pos = 0;
 
-  const push = (d: string | Uint8Array) => {
+  const push = (d) => {
     const b = typeof d === 'string' ? enc.encode(d) : d;
     parts.push(b);
     pos += b.length;
   };
-  const beginObj = (n: number) => {
+  const beginObj = (n) => {
     offsets[n] = pos;
     push(`${n} 0 obj\n`);
   };
@@ -56,5 +56,5 @@ export function buildPdf(jpeg: Uint8Array, widthPx: number, heightPx: number): B
   push(xref);
   push(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`);
 
-  return new Blob(parts as BlobPart[], { type: 'application/pdf' });
+  return new Blob(parts, { type: 'application/pdf' });
 }
