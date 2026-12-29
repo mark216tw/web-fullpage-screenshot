@@ -91,10 +91,42 @@ function closeMenu() {
   setMenuOpen(false);
 }
 
+const menuItems = [...saveMenu.querySelectorAll('[role="menuitem"]')];
+
+/** 開啟選單並把焦點移到指定項目（-1 表示最後一項）。 */
+function openMenu(index = 0) {
+  setMenuOpen(true);
+  menuItems.at(index).focus();
+}
+
 saveBtn.onclick = (e) => {
   e.stopPropagation();
-  setMenuOpen(!menuOpen);
+  if (menuOpen) closeMenu();
+  else openMenu();
 };
+saveBtn.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  openMenu(e.key === 'ArrowDown' ? 0 : -1);
+});
+saveMenu.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') {
+    // 不攔截預設行為：焦點回到儲存按鈕後，Tab 會接著移到下一個控制項
+    closeMenu();
+    saveBtn.focus();
+    return;
+  }
+  const i = menuItems.indexOf(document.activeElement);
+  const next = {
+    ArrowDown: (i + 1) % menuItems.length,
+    ArrowUp: (i <= 0 ? menuItems.length : i) - 1,
+    Home: 0,
+    End: menuItems.length - 1,
+  }[e.key];
+  if (next === undefined) return;
+  e.preventDefault();
+  menuItems[next].focus();
+});
 saveMenu.addEventListener('click', (e) => {
   if (e.target.closest('button')) closeMenu();
 });
@@ -116,7 +148,7 @@ document.addEventListener('keydown', (e) => {
       buttons.copy.click();
     } else if (k === 's') {
       e.preventDefault();
-      buttons.png.click();
+      buttons.jpeg.click();
     }
     return;
   }
@@ -309,7 +341,7 @@ window.addEventListener('resize', () => {
 
 // ---- 檔名 ----
 function fileBase() {
-  const d = new Date();
+  const d = new Date(shot?.createdAt ?? Date.now()); // 用截圖時間，不是存檔時間
   const p = (n) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
   const title = (shot?.title ?? '')
@@ -378,6 +410,8 @@ async function toWebp(q) {
 }
 
 async function run(label, fn) {
+  // 從選單觸發時，完成後把焦點還給儲存按鈕
+  const fromMenu = saveMenu.contains(document.activeElement);
   closeMenu();
   const all = Object.values(buttons);
   all.forEach((b) => (b.disabled = true));
@@ -389,7 +423,8 @@ async function run(label, fn) {
     showToast(t('toastFailed'), true);
   } finally {
     all.forEach((b) => (b.disabled = false));
-    label.blur();
+    if (fromMenu) saveBtn.focus();
+    else label.blur();
   }
 }
 
