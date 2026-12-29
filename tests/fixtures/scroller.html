@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Inner scroller fixture</title>
+<!-- ?layout=app|body|reverse|shadow|offset|fixed|long -->
+<style>
+  html, body { height: 100%; margin: 0; font: 24px system-ui; }
+  body { overflow: hidden; }
+  #app { display: grid; grid-template: 60px 1fr 70px / 220px 1fr; height: 100%; position: relative; }
+  #side { grid-row: 1 / 4; background: #243b53; color: white; }
+  #top { background: #ffc801; box-shadow: 0 2px 6px #0008; z-index: 1; }
+  #input { background: #f7a8b8; }
+  #scroller { overflow-y: auto; scroll-behavior: smooth; min-height: 0; }
+  #float { position: absolute; right: 40px; bottom: 90px; background: red; color: white; }
+  .stick { position: sticky; top: 0; background: white; }
+  .band { height: 330px; background: #add9ee; }
+  .band:nth-child(even) { background: #c1ebac; }
+  .body #app, .offset #app { display: block; height: auto; }
+  .body #side, .body #input, .body #float { display: none; }
+  .body body { overflow: auto; }
+  html.body { overflow: hidden; }
+  .body #scroller { overflow: visible; }
+  .offset body { overflow: auto; }
+  .offset #side, .offset #float { display: none; }
+  .offset #top { height: 60px; }
+  .offset #scroller { height: 100vh; }
+  .offset #input { height: 70px; }
+  .reverse #scroller { display: flex; flex-direction: column-reverse; }
+  .reverse .band { flex: none; }
+  .fixed #app { position: fixed; inset: 0; height: auto; }
+</style>
+<body>
+<div id="app">
+  <div id="side">Sidebar</div>
+  <div id="top">Top bar</div>
+  <div id="scroller"></div>
+  <div id="input">Bottom bar</div>
+  <div id="float">Float</div>
+</div>
+<script>
+  const layout = new URLSearchParams(location.search).get('layout') ?? 'app';
+  document.documentElement.className = layout;
+  let scroller = document.querySelector('#scroller');
+  if (layout === 'shadow') {
+    const host = document.createElement('div');
+    host.style.cssText = 'min-height:0;display:grid';
+    scroller.replaceWith(host);
+    const root = host.attachShadow({ mode: 'closed' });
+    root.append(document.querySelector('style').cloneNode(true), scroller);
+  }
+  if (layout !== 'reverse') {
+    const stick = document.createElement('div');
+    stick.className = 'stick';
+    stick.textContent = 'Sticky label';
+    scroller.append(stick);
+  }
+  const count = layout === 'long' ? 110 : 9;
+  for (let i = 1; i <= count; i++) {
+    const band = document.createElement('div');
+    band.className = 'band';
+    band.textContent = `Band ${i}`;
+    scroller.append(band);
+  }
+</script>
+</body>
+</html>

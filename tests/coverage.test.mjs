@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { covers, frameRows, sameGeometry, scrollPositions } from '../src/background/coverage.js';
+import { covers, frameRows, sameGeometry, scrollPositions, snapBottom } from '../src/background/coverage.js';
 
 test('single viewport, overlapping tail and fractional DPR cover all output rows', () => {
   assert.deepEqual(scrollPositions(720, 720), [0]);
@@ -25,6 +25,17 @@ test('rejects gaps at the start, between frames, or at the bottom (including sta
   assert.equal(covers([[0, 50], [0, 50]], 100), false);
   assert.equal(covers([[0, 50], [40, 99]], 100), false);
   assert.equal(covers([[40, 110], [0, 50]], 100), true);
+});
+
+test('tolerates a rounding shortfall at the bottom but not a real gap', () => {
+  assert.equal(snapBottom(9406, 9407, 1.5), 9407);
+  assert.equal(snapBottom(9400, 9407, 1.5), 9400);
+});
+
+test('frames inside a scroll container overlap by the trimmed edges', () => {
+  const positions = scrollPositions(3000, 800, 600, 16);
+  assert.deepEqual(positions.slice(0, 3), [0, 584, 1168]);
+  assert.equal(positions.at(-1), 2201);
 });
 
 test('detects changed page height, viewport, scrollbars or DPR', () => {

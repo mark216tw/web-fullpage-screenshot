@@ -1,10 +1,12 @@
 import { saveShot } from '../lib/db.js';
-import { covers, frameRows, sameGeometry, scrollPositions } from './coverage.js';
+import { covers, frameRows, sameGeometry, scrollPositions, snapBottom } from './coverage.js';
 
 const MAX_CSS_HEIGHT = 30000; // 頁面高度上限，避免無限捲動頁面失控
 const MAX_CANVAS_DIM = 16384; // Chrome canvas 單邊上限
 const MAX_CANVAS_AREA = 100_000_000; // 面積上限，同時控制記憶體用量
 const MIN_CAPTURE_INTERVAL = 510; // captureVisibleTab 每秒最多 2 次，搭配重試機制縮短等待
+
+const INNER_EDGE = 8; // 內層容器邊緣略過的 CSS px，避免固定列的陰影在每段重複出現
 
 const MENU_ID = 'fullpage-capture';
 const VIEWPORT_MENU_ID = 'viewport-capture';
@@ -239,6 +241,21 @@ async function captureViewport(tab, job) {
   return id;
 }
 
+/** 取得像素列中最常見的顏色，用來延伸側欄背景。 */
+function dominantColor(ctx, x, y, width) {
+  const { data } = ctx.getImageData(x, y, width, 1);
+  const counts = new Map();
+  let best = '#fff';
+  let most = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const color = `rgb(${data[i]},${data[i + 1]},${data[i + 2]})`;
+    const count = (counts.get(color) ?? 0) + 1;
+    counts.set(color, count);
+    if (count > most) [best, most] = [color, count];
+  }
+  return best;
+}
+
 async function capture(job) {
   const { tabId } = job;
   const setBadge = (text) => chrome.action.setBadgeText({ tabId, text }).catch(() => {});
@@ -253,10 +270,14 @@ async function capture(job) {
     });
     checkStopped(job);
     job.phase = 'capturing';
-    const { viewportW, viewportH, clientW, clientH, pageH } = info;
-    const totalH = Math.min(pageH, MAX_CSS_HEIGHT);
+    const { viewportW, viewportH, clientW, clientH, clip } = info;
+    const totalH = Math.min(info.totalH, MAX_CSS_HEIGHT);
+    const truncated = info.totalH > MAX_CSS_HEIGHT;
     if (viewportW <= 0 || viewportH <= 0 || clientW <= 0 || clientH <= 0 || totalH <= 0) throw new CaptureError('errCaptureUnstable');
-    const positions = scrollPositions(totalH, clientH);
+    // 內層容器被截斷時不會捲到底，最後一段只到容器下緣。
+    const positions = clip
+      ? scrollPositions(totalH, truncated ? clip.bottom : clientH, clip.bottom - clip.top, INNER_EDGE * 2)
+      : scrollPositions(totalH, clientH);
     const spans = [];
     const validateSample = (sample, expected) => {
       if (!sameGeometry(info, sample) || sample.x !== 0 || !Number.isFinite(sample.y) || sample.y < 0 ||
@@ -317,9 +338,39 @@ async function capture(job) {
         }
 
         // 裁除捲軸，並以實際捲動位置計算目標像素列。
-        const [start, end] = frameRows(scroll.y, srcH, deviceScale, outScale);
-        if (srcW <= 0 || srcH <= 0 || end <= start) throw new CaptureError('errCaptureUnstable');
-        ctx.drawImage(bitmap, 0, 0, srcW, srcH, 0, start, canvas.width, end - start);
+        // 使用內層容器時，第一段畫整個畫面，之後只接上容器所在的欄位。
+        const area = clip && scroll.clip;
+        const bottom = area && area.bottom < clientH ? Math.min(srcH, Math.round(area.bottom * deviceScale)) : srcH;
+        const top = area && i > 0 ? Math.round((area.top + INNER_EDGE) * deviceScale) : 0;
+        let [start, end] = frameRows(scroll.y + top / deviceScale, bottom - top, deviceScale, outScale);
+        if (i === positions.length - 1) end = snapBottom(end, canvas.height, outScale);
+        if (srcW <= 0 || bottom <= top || end <= start) throw new CaptureError('errCaptureUnstable');
+        const drawColumn = (x0, x1, sy, sh, dy, dh) => {
+          const sx = Math.round(x0 * deviceScale);
+          const sw = Math.min(srcW, Math.round(x1 * deviceScale)) - sx;
+          const dx = Math.round(x0 * outScale);
+          const dw = (x1 >= clientW ? canvas.width : Math.round(x1 * outScale)) - dx;
+          if (sw > 0 && dw > 0) ctx.drawImage(bitmap, sx, sy, sw, sh, dx, dy, dw, dh);
+        };
+        if (!area) {
+          ctx.drawImage(bitmap, 0, 0, srcW, srcH, 0, start, canvas.width, end - start);
+        } else {
+          // 兩側欄位只隨文件捲動；其下方以背景色延伸，不留透明空白。
+          const windowY = Math.max(0, scroll.y - (info.totalH - info.rootH));
+          if (i === 0 || windowY > 0) {
+            const [sideStart, sideEnd] = frameRows(windowY, srcH, deviceScale, outScale);
+            for (const [x0, x1] of [[0, clip.left], [clip.right, clientW]]) {
+              if (x1 <= x0) continue;
+              drawColumn(x0, x1, 0, srcH, sideStart, sideEnd - sideStart);
+              const dx = Math.round(x0 * outScale);
+              const dw = (x1 >= clientW ? canvas.width : Math.round(x1 * outScale)) - dx;
+              if (dw <= 0 || sideEnd >= canvas.height) continue;
+              ctx.fillStyle = dominantColor(ctx, dx, sideEnd - 1, dw);
+              ctx.fillRect(dx, sideEnd, dw, canvas.height - sideEnd);
+            }
+          }
+          drawColumn(clip.left, clip.right, top, bottom - top, start, end - start);
+        }
         spans.push([start, end]);
       } finally {
         bitmap.close();
@@ -348,7 +399,7 @@ async function capture(job) {
       url: info.url,
       createdAt: Date.now(),
       scaled,
-      truncated: pageH > MAX_CSS_HEIGHT,
+      truncated,
       mode: 'full',
     });
     return id;
